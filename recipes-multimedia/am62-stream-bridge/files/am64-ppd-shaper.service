@@ -1,0 +1,22 @@
+[Unit]
+Description=TI AM64x Ethernet-to-PPD Video Stream Shaper & SW-RLNC Sender
+After=network-online.target am64-ppd-tc.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/am64-ppd-shaper
+ExecStart=/usr/bin/am64-ppd-shaper $AM64_PPD_SHAPER_ARGS
+Restart=always
+RestartSec=1
+
+MemoryAccounting=true
+MemoryHigh=48M
+MemoryMax=64M
+
+Nice=-5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

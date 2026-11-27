@@ -1,0 +1,18 @@
+header:
+  version: 17
+  includes:
+    - kas/am62-lite-base.yml
+
+target:
+  - am62-lite-sway-image
+
+repos:
+  meta-wayland:
+    url: https://github.com/jhnc-oss/meta-wayland.git
+    branch: scarthgap
+
+local_conf_header:
+  sway_kiosk: |
+    # Sway + wlroots + WPE WebKit kiosk mode
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"

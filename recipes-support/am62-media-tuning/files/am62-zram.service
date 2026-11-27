@@ -1,0 +1,14 @@
+[Unit]
+Description=Configure 128 MB LZ4 zram swap for TI AM62x (512 MB RAM)
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target am62-sway-kiosk.service am62-drm-kiosk.service am62-rx-bridge.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/am62-zram-setup start
+ExecStop=/usr/sbin/am62-zram-setup stop
+
+[Install]
+WantedBy=swap.target

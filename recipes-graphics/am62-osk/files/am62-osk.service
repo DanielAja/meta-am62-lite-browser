@@ -1,0 +1,27 @@
+[Unit]
+Description=AM62 Minimal Wayland On-Screen Keyboard (am62-osk)
+After=am62-sway-kiosk.service
+BindsTo=am62-sway-kiosk.service
+ConditionPathExists=/run/kiosk
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/kiosk
+Environment=WAYLAND_DISPLAY=wayland-1
+EnvironmentFile=-/etc/default/am62-kiosk
+ExecStart=/usr/bin/am62-osk
+Restart=on-failure
+RestartSec=1
+
+# Pin on-screen keyboard strictly to Core 0 alongside UI/compositor
+CPUAffinity=0
+
+MemoryAccounting=true
+MemoryHigh=16M
+MemoryMax=24M
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=graphical.target

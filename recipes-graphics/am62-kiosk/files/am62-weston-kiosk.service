@@ -1,0 +1,70 @@
+[Unit]
+Description=TI AM62x Weston 2-Plane tidss + WPE WebKit Kiosk Session
+After=systemd-user-sessions.service seatd.service am62-zram.service am62-irq-qos-tune.service network-online.target
+Wants=seatd.service network-online.target
+Conflicts=getty@tty1.service weston.service
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+
+Environment=LIBSEAT_BACKEND=seatd
+Environment=XDG_RUNTIME_DIR=/run/kiosk
+Environment=WAYLAND_DISPLAY=wayland-1
+
+# Disable WebKit FTL JIT compiler tier to save ~30-50 MB RAM on 512 MB AM62x.
+# WPE WebKit 2.44+ natively reads cgroup v2 MemoryHigh/MemoryMax below via
+# MemoryPressureMonitor.cpp at 90%/95% thresholds.
+Environment=JSC_useFTLJIT=0
+Environment=WPE_BACKEND_FDO_USE_EGL_IMAGE=1
+EnvironmentFile=-/etc/default/am62-kiosk
+
+RuntimeDirectory=kiosk
+RuntimeDirectoryMode=0700
+
+# Launch Weston (kiosk-shell + drm-backend mixed-mode 2-plane tidss composition),
+# wait for the Wayland socket, then launch am62-osk and Cog (-P wl) inside the same
+# cgroup v2 memory & CPUAffinity=0 domain. If Weston or Cog exits, stop all children
+# so systemd cleanly restarts the session.
+ExecStart=/bin/bash -c '\
+  set -euo pipefail; \
+  OSK_PID=""; \
+  WESTON_PID=""; \
+  COG_PID=""; \
+  cleanup() { kill ${COG_PID} ${OSK_PID} ${WESTON_PID} 2>/dev/null || true; }; \
+  trap cleanup EXIT TERM INT; \
+  /usr/bin/weston --config=/etc/xdg/weston/weston-kiosk.ini --socket=wayland-1 & \
+  WESTON_PID=$!; \
+  for _ in $(seq 1 50); do \
+    [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ] && break; \
+    sleep 0.1; \
+  done; \
+  if [ -x /usr/bin/am62-osk ]; then \
+    /usr/bin/am62-osk & \
+    OSK_PID=$!; \
+  fi; \
+  EXTRA_ARGS=(); \
+  if [ -n "${AM62_COG_EXTRA_ARGS:-}" ]; then \
+    read -r -a EXTRA_ARGS <<< "${AM62_COG_EXTRA_ARGS}"; \
+  fi; \
+  /usr/bin/cog -P wl --webprocess-failure=restart "${EXTRA_ARGS[@]}" "${AM62_KIOSK_URL:-http://192.168.100.1/}" & \
+  COG_PID=$!; \
+  wait -n "${WESTON_PID}" "${COG_PID}"'
+
+Restart=always
+RestartSec=2
+
+# Pin Weston compositor, WPE WebKit/Cog, JS GC, and OSK strictly to Core 0
+# so UI/browser activity never preempts real-time H.264 slice decode on Cores 1-3.
+CPUAffinity=0
+
+# Systemd cgroup v2 memory guardrails for 512 MB AM62x RAM budget
+MemoryAccounting=true
+MemoryHigh=180M
+MemoryMax=220M
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,23 @@
+# Runtime configuration for AM62x WPE WebKit / Cog kiosk
+# Sourced by am62-sway-kiosk.service, am62-drm-kiosk.service, and am62-browser-launch
+
+# Initial URL loaded by Cog
+AM62_KIOSK_URL="http://192.168.100.1/"
+
+# Optional extra CLI arguments passed to Cog
+AM62_COG_EXTRA_ARGS=""
+
+# Disable FTL JIT (saves ~30-50 MB RAM on 512 MB AM62x)
+JSC_useFTLJIT=0
+
+# Optional extreme-low-RAM setting (uncomment for ultra-light static dashboards):
+# JSC_useDFGJIT=0
+
+# Local control endpoint for am62-osk touch keyboard
+AM62_OSK_URL="http://127.0.0.1:47291/osk"
+
+# Preferred video mode when running direct DRM/KMS mode (cog -P drm)
+COG_PLATFORM_DRM_VIDEO_MODE="1280x720@60"
+
+# GStreamer software H.264 slice thread count (quad Cortex-A53)
+AM62_GST_MAX_THREADS=4

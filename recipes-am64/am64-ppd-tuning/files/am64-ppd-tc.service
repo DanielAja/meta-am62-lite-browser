@@ -1,0 +1,13 @@
+[Unit]
+Description=Configure lightweight fq packet pacing qdisc on AM64x ppp0 bridge
+After=sys-subsystem-net-devices-ppp0.device
+BindsTo=sys-subsystem-net-devices-ppp0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/tc qdisc replace dev ppp0 root fq
+ExecStartPost=-/usr/sbin/nft -f /etc/nftables/am64-ppd.conf
+
+[Install]
+WantedBy=sys-subsystem-net-devices-ppp0.device

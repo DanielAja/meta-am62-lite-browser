@@ -1,0 +1,7 @@
+# Defaults for am64-ppd-shaper (TI AM64x sender)
+# -i: Local UDP ingest port from Ethernet encoder/forwarder (default 5000)
+# -d: Destination AM62x IP over PPD/PPP link (default 192.168.100.2)
+# -p: Destination AM62x UDP port (default 5004)
+# -b: Maximum paced bitrate in kbps (default 3500)
+# -w: SW-RLNC sliding window size in symbols (default 16)
+AM64_PPD_SHAPER_ARGS="-i 5000 -d 192.168.100.2 -p 5004 -b 3500 -w 16"

@@ -1,0 +1,16 @@
+header:
+  version: 17
+  includes:
+    - kas/am62-lite-base.yml
+
+target:
+  - am62-lite-weston-image
+
+local_conf_header:
+  weston_kiosk: |
+    # Weston (OE-core) kiosk-shell + drm-backend mixed-mode 2-plane tidss composition:
+    # promotes wl_subsurface NV12 DMA-BUFs directly onto tidss VID hardware scaler plane
+    # while WPE WebKit UI lives on VIDL (0% GPU compositing in split-screen UI mode).
+    # No meta-wayland layer required — Weston is provided directly by OE-core.
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"

@@ -1,0 +1,69 @@
+#!/bin/bash
+# Configure a 128 MB LZ4 zram swap device on TI AM62x (512 MB RAM).
+# LZ4 is selected over zstd for minimal Cortex-A53 CPU overhead so swap activity
+# does not steal cycles from 4-thread NEON software H.264 decoding.
+
+set -euo pipefail
+
+ZRAM_DEV="/dev/zram0"
+ZRAM_SYS="/sys/block/zram0"
+ZRAM_SIZE_BYTES="${AM62_ZRAM_BYTES:-134217728}" # 128 MiB
+ZRAM_ALGO="${AM62_ZRAM_ALGO:-lz4}"
+
+start_zram() {
+    if [[ ! -b "${ZRAM_DEV}" ]]; then
+        modprobe zram num_devices=1 2>/dev/null || true
+    fi
+
+    if [[ ! -d "${ZRAM_SYS}" ]]; then
+        echo "[am62-zram] ${ZRAM_SYS} not present; ensure CONFIG_ZRAM=y" >&2
+        exit 1
+    fi
+
+    if grep -q "^${ZRAM_DEV} " /proc/swaps 2>/dev/null; then
+        echo "[am62-zram] ${ZRAM_DEV} is already active"
+        return 0
+    fi
+
+    echo 1 > "${ZRAM_SYS}/reset"
+
+    if grep -q "${ZRAM_ALGO}" "${ZRAM_SYS}/comp_algorithm" 2>/dev/null; then
+        echo "${ZRAM_ALGO}" > "${ZRAM_SYS}/comp_algorithm"
+    else
+        echo "[am62-zram] warning: ${ZRAM_ALGO} unavailable, keeping kernel default" >&2
+    fi
+
+    echo "${ZRAM_SIZE_BYTES}" > "${ZRAM_SYS}/disksize"
+    mkswap -L am62-zram "${ZRAM_DEV}" >/dev/null
+    swapon -p 100 "${ZRAM_DEV}"
+    echo "[am62-zram] enabled ${ZRAM_DEV} (${ZRAM_SIZE_BYTES} bytes, algo=${ZRAM_ALGO})"
+}
+
+stop_zram() {
+    if grep -q "^${ZRAM_DEV} " /proc/swaps 2>/dev/null; then
+        swapoff "${ZRAM_DEV}"
+    fi
+    if [[ -w "${ZRAM_SYS}/reset" ]]; then
+        echo 1 > "${ZRAM_SYS}/reset"
+    fi
+    echo "[am62-zram] stopped ${ZRAM_DEV}"
+}
+
+status_zram() {
+    if command -v zramctl >/dev/null 2>&1; then
+        zramctl
+    elif [[ -r "${ZRAM_SYS}/mm_stat" ]]; then
+        cat "${ZRAM_SYS}/mm_stat"
+    fi
+    cat /proc/swaps
+}
+
+case "${1:-start}" in
+    start)  start_zram ;;
+    stop)   stop_zram ;;
+    status) status_zram ;;
+    *)
+        echo "Usage: $0 {start|stop|status}" >&2
+        exit 2
+        ;;
+esac

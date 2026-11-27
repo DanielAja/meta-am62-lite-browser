@@ -1,0 +1,162 @@
+#!/bin/bash
+# TI AM62x IRQ Affinity, CPU Governor, and tidss RT / DDR QoS Tuning
+#
+# Goals on quad Cortex-A53 TI AM62x (512 MB RAM):
+#   1. Pin Ethernet, PPP/UART, USB, and touchscreen IRQs to Core 0 (smp_affinity_list=0)
+#      so Cores 1-3 remain interrupt-free for 4-slice NEON H.264 decode & SW-RLNC.
+#   2. Set Cores 1-3 CPU frequency governor to `performance` (or `schedutil` with
+#      zero rate-limit lag if performance is unavailable or overridden) to eliminate
+#      DVFS ramp jitter during IDR/P-frame decode bursts.
+#   3. Elevate TI DSS (tidss) / DRM CRTC worker & IRQ thread RT priority so display
+#      page-flips never miss vblank under heavy CPU/memory load.
+
+set -euo pipefail
+
+UI_CORE="${AM62_UI_CORE:-0}"
+VIDEO_CORES="${AM62_VIDEO_CORES:-1 2 3}"
+VIDEO_GOVERNOR="${AM62_VIDEO_GOVERNOR:-performance}"
+TIDSS_RT_PRIO="${AM62_TIDSS_RT_PRIO:-60}"
+
+pin_irqs_to_core0() {
+    local pinned=0
+    local skipped=0
+
+    # Route newly allocated peripheral IRQs to Core 0 by default (bitmask 0x1)
+    if [[ -w /proc/irq/default_smp_affinity ]]; then
+        echo "1" > /proc/irq/default_smp_affinity 2>/dev/null || true
+    fi
+
+    if [[ ! -r /proc/interrupts ]]; then
+        echo "[am62-irq-qos] /proc/interrupts not readable; skipping IRQ pinning" >&2
+        return 0
+    fi
+
+    # Match Ethernet (cpsw/eth/mdio), serial/PPP (tty/uart/omap_serial/8250/ppp),
+    # USB (usb/xhci/dwc3/musb), and touch/I2C controllers (touch/goodix/ft5x06/ilitek/i2c).
+    local irq_regex='(eth|cpsw|am65-cpsw|mdio|tx-[0-9]|rx-[0-9]|tty|uart|serial|8250|ppp|usb|xhci|dwc3|musb|touch|goodix|gt9|ft5x06|edt-ft5x06|ilitek|ts|i2c)'
+
+    shopt -s nocasematch
+    while IFS= read -r line; do
+        # Extract leading numeric IRQ number (skip header/IPI/ERR lines)
+        if [[ "${line}" =~ ^[[:space:]]*([0-9]+):(.*)$ ]]; then
+            local irq="${BASH_REMATCH[1]}"
+            local desc="${BASH_REMATCH[2]}"
+            if [[ "${desc}" =~ ${irq_regex} ]]; then
+                local aff_file="/proc/irq/${irq}/smp_affinity_list"
+                if [[ -w "${aff_file}" ]]; then
+                    if echo "${UI_CORE}" > "${aff_file}" 2>/dev/null; then
+                        pinned=$((pinned + 1))
+                    else
+                        skipped=$((skipped + 1))
+                    fi
+                fi
+            fi
+        fi
+    done < /proc/interrupts
+    shopt -u nocasematch
+
+    echo "[am62-irq-qos] pinned ${pinned} peripheral IRQs to Core ${UI_CORE} (skipped=${skipped})"
+}
+
+tune_cpu_governors() {
+    local cpu
+    for cpu in ${VIDEO_CORES}; do
+        local gov_file="/sys/devices/system/cpu/cpu${cpu}/cpufreq/scaling_governor"
+        local avail_file="/sys/devices/system/cpu/cpu${cpu}/cpufreq/scaling_available_governors"
+        if [[ ! -w "${gov_file}" ]]; then
+            continue
+        fi
+
+        local target_gov="${VIDEO_GOVERNOR}"
+        if [[ -r "${avail_file}" ]] && ! grep -qw "${target_gov}" "${avail_file}"; then
+            if grep -qw "schedutil" "${avail_file}"; then
+                target_gov="schedutil"
+            else
+                continue
+            fi
+        fi
+
+        echo "${target_gov}" > "${gov_file}" 2>/dev/null || true
+
+        if [[ "${target_gov}" == "schedutil" ]]; then
+            for rl in \
+                "/sys/devices/system/cpu/cpu${cpu}/cpufreq/schedutil/rate_limit_us" \
+                "/sys/devices/system/cpu/cpu${cpu}/cpufreq/schedutil/up_rate_limit_us" \
+                "/sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us" \
+                "/sys/devices/system/cpu/cpufreq/schedutil/up_rate_limit_us"; do
+                if [[ -w "${rl}" ]]; then
+                    echo 0 > "${rl}" 2>/dev/null || true
+                fi
+            done
+        fi
+    done
+
+    # Zero schedutil rate-limit lag globally if schedutil is active on any policy
+    for rl in /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us \
+              /sys/devices/system/cpu/cpufreq/policy*/schedutil/up_rate_limit_us; do
+        if [[ -w "${rl}" ]]; then
+            echo 0 > "${rl}" 2>/dev/null || true
+        fi
+    done
+
+    echo "[am62-irq-qos] configured cpufreq governor (${VIDEO_GOVERNOR}) on video cores [${VIDEO_CORES}]"
+}
+
+tune_tidss_rt_and_qos() {
+    local elevated=0
+
+    if command -v chrt >/dev/null 2>&1; then
+        # Elevate tidss threaded IRQ handlers and DRM CRTC commit/vblank workers
+        local pid comm
+        while read -r pid comm; do
+            [[ -z "${pid}" ]] && continue
+            case "${comm}" in
+                *tidss*|*card*-crtc*|*drm_vblank*)
+                    if chrt -f -p "${TIDSS_RT_PRIO}" "${pid}" 2>/dev/null; then
+                        elevated=$((elevated + 1))
+                    fi
+                    ;;
+            esac
+        done < <(ps -eo pid=,comm= 2>/dev/null || true)
+    else
+        echo "[am62-irq-qos] warning: chrt not found; skipping tidss RT priority elevation" >&2
+    fi
+
+    # If any DDR/bus devfreq node is exposed in sysfs, lock it to performance to prevent
+    # memory-clock downscaling during simultaneous tidss scanout + 4-slice H.264 decode.
+    local df
+    for df in /sys/class/devfreq/*/governor; do
+        if [[ -w "${df}" ]]; then
+            echo "performance" > "${df}" 2>/dev/null || true
+        fi
+    done
+
+    echo "[am62-irq-qos] elevated ${elevated} tidss/DRM threads to SCHED_FIFO prio ${TIDSS_RT_PRIO}"
+}
+
+status_tuning() {
+    echo "=== CPU Governors ==="
+    local f
+    for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        [[ -r "${f}" ]] && echo "${f}: $(cat "${f}")"
+    done
+    echo "=== Default IRQ Affinity ==="
+    [[ -r /proc/irq/default_smp_affinity ]] && cat /proc/irq/default_smp_affinity
+    echo "=== tidss / DRM Threads ==="
+    ps -eo pid=,cls=,rtprio=,psr=,comm= 2>/dev/null | grep -E 'tidss|crtc|drm' || true
+}
+
+case "${1:-start}" in
+    start)
+        pin_irqs_to_core0
+        tune_cpu_governors
+        tune_tidss_rt_and_qos
+        ;;
+    status)
+        status_tuning
+        ;;
+    *)
+        echo "Usage: $0 {start|status}" >&2
+        exit 2
+        ;;
+esac

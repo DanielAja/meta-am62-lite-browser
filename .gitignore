@@ -1,0 +1,14 @@
+# Yocto / Kas build outputs
+build/
+downloads/
+sstate-cache/
+repos/
+.kas/
+*.wic
+*.wic.xz
+*.wic.bmap
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*~

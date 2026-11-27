@@ -1,0 +1,220 @@
+name: Build, Test & Cross-Compile AM62/AM64 Release Binaries
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-lint:
+    name: Native Unit Tests & Layer Validation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build & test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            meson \
+            ninja-build \
+            pkg-config \
+            libwayland-dev \
+            wayland-protocols \
+            libwayland-bin \
+            libfreetype-dev
+
+      - name: Layer & script validation
+        run: |
+          if [ -x scripts/check-layer.sh ]; then
+            ./scripts/check-layer.sh
+          else
+            for f in \
+              recipes-graphics/am62-kiosk/files/am62-browser-launch \
+              recipes-support/am62-media-tuning/files/am62-zram-setup \
+              recipes-support/am62-media-tuning/files/am62-video-bench \
+              scripts/am64-stream-sender.sh; do
+              bash -n "${f}"
+            done
+          fi
+
+      - name: Build and run am62-stream-bridge unit tests
+        run: |
+          meson setup build-native-bridge sources/am62-stream-bridge \
+            --buildtype=release
+          meson compile -C build-native-bridge
+          meson test -C build-native-bridge --print-errorlogs
+
+      - name: Native build check for am62-osk
+        if: hashFiles('sources/am62-osk/meson.build') != ''
+        run: |
+          meson setup build-native-osk sources/am62-osk \
+            --buildtype=release
+          meson compile -C build-native-osk
+          meson test -C build-native-osk --print-errorlogs
+
+      - name: Build and run am64-r5f-pacer host simulation & tests
+        if: hashFiles('sources/am64-r5f-pacer/meson.build') != ''
+        run: |
+          meson setup build-native-r5f sources/am64-r5f-pacer \
+            --buildtype=release
+          meson compile -C build-native-r5f
+          meson test -C build-native-r5f --print-errorlogs
+
+  cross-build-aarch64:
+    name: Cross-Compile Cortex-A53 aarch64 Release Artifacts
+    needs: test-and-lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Ubuntu arm64 multiarch & install cross toolchain
+        run: |
+          sudo dpkg --add-architecture arm64
+          # Restrict default sources to amd64 and add ports.ubuntu.com for arm64 sysroot libs
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sudo sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          cat <<'EOF' | sudo tee /etc/apt/sources.list.d/ubuntu-arm64.sources
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu \
+            binutils-aarch64-linux-gnu \
+            meson \
+            ninja-build \
+            pkg-config \
+            libwayland-bin \
+            wayland-protocols \
+            libwayland-dev:arm64 \
+            libfreetype-dev:arm64
+
+      - name: Write Meson Cortex-A53 cross file
+        run: |
+          cat <<'EOF' > aarch64-cortex-a53.cross
+          [binaries]
+          c = 'aarch64-linux-gnu-gcc'
+          ar = 'aarch64-linux-gnu-gcc-ar'
+          strip = 'aarch64-linux-gnu-strip'
+          pkg-config = 'pkg-config'
+          pkgconfig = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-mcpu=cortex-a53+crc', '-O3', '-flto', '-mfix-cortex-a53-835769']
+          c_link_args = ['-mcpu=cortex-a53+crc', '-O3', '-flto', '-mfix-cortex-a53-843419']
+
+          [properties]
+          pkg_config_libdir = '/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig'
+
+          [host_machine]
+          system = 'linux'
+          cpu_family = 'aarch64'
+          cpu = 'cortex-a53'
+          endian = 'little'
+          EOF
+
+      - name: Cross-compile am62-rx-bridge & am64-ppd-shaper (aarch64)
+        run: |
+          meson setup build-aarch64-bridge sources/am62-stream-bridge \
+            --cross-file aarch64-cortex-a53.cross \
+            --prefix=/usr \
+            --buildtype=release
+          meson compile -C build-aarch64-bridge
+          DESTDIR="${PWD}/staging" meson install -C build-aarch64-bridge --strip
+          file staging/usr/bin/am62-rx-bridge staging/usr/bin/am64-ppd-shaper
+
+      - name: Cross-compile am62-osk (aarch64)
+        if: hashFiles('sources/am62-osk/meson.build') != ''
+        run: |
+          PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+            meson setup build-aarch64-osk sources/am62-osk \
+            --cross-file aarch64-cortex-a53.cross \
+            --prefix=/usr \
+            --buildtype=release
+          meson compile -C build-aarch64-osk
+          DESTDIR="${PWD}/staging" meson install -C build-aarch64-osk --strip
+          file staging/usr/bin/am62-osk
+
+      - name: Package pre-built aarch64 release tarball
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          OUT_DIR="dist/am62-lite-browser-${VERSION}-aarch64"
+          mkdir -p "${OUT_DIR}/usr/bin" \
+                   "${OUT_DIR}/usr/sbin" \
+                   "${OUT_DIR}/usr/share/am62-kiosk" \
+                   "${OUT_DIR}/etc/sway" \
+                   "${OUT_DIR}/etc/xdg/weston" \
+                   "${OUT_DIR}/etc/default" \
+                   "${OUT_DIR}/etc/sysctl.d" \
+                   "${OUT_DIR}/etc/ppp/peers" \
+                   "${OUT_DIR}/etc/nftables" \
+                   "${OUT_DIR}/lib/systemd/system" \
+                   "${OUT_DIR}/scripts"
+
+          cp -a staging/usr/bin/* "${OUT_DIR}/usr/bin/"
+          install -m 0755 recipes-graphics/am62-kiosk/files/am62-browser-launch "${OUT_DIR}/usr/bin/"
+          install -m 0755 recipes-support/am62-media-tuning/files/am62-video-bench "${OUT_DIR}/usr/bin/"
+          install -m 0755 recipes-support/am62-media-tuning/files/am62-zram-setup "${OUT_DIR}/usr/sbin/"
+          install -m 0755 recipes-support/am62-media-tuning/files/am62-irq-qos-tune "${OUT_DIR}/usr/sbin/"
+          install -m 0755 recipes-am64/am64-r5f-pacer/files/am64-r5f-load "${OUT_DIR}/usr/sbin/"
+          install -m 0755 scripts/am64-stream-sender.sh "${OUT_DIR}/scripts/"
+
+          install -m 0644 recipes-graphics/am62-kiosk/files/am62-touch-shim.js "${OUT_DIR}/usr/share/am62-kiosk/"
+          install -m 0644 recipes-graphics/am62-kiosk/files/am62-video-shim.js "${OUT_DIR}/usr/share/am62-kiosk/"
+          install -m 0644 recipes-graphics/am62-kiosk/files/sway-kiosk.conf "${OUT_DIR}/etc/sway/kiosk.conf"
+          install -m 0644 recipes-graphics/am62-kiosk/files/weston-kiosk.ini "${OUT_DIR}/etc/xdg/weston/weston-kiosk.ini"
+          install -m 0644 recipes-graphics/am62-kiosk/files/am62-kiosk.default "${OUT_DIR}/etc/default/am62-kiosk"
+          install -m 0644 recipes-multimedia/am62-stream-bridge/files/am62-rx-bridge.default "${OUT_DIR}/etc/default/am62-rx-bridge"
+          install -m 0644 recipes-multimedia/am62-stream-bridge/files/am64-ppd-shaper.default "${OUT_DIR}/etc/default/am64-ppd-shaper"
+          install -m 0644 recipes-support/am62-media-tuning/files/99-am62-512mb.conf "${OUT_DIR}/etc/sysctl.d/"
+          install -m 0644 recipes-am64/am64-ppd-tuning/files/pppd-am62-bridge.options "${OUT_DIR}/etc/ppp/peers/am62-bridge"
+          install -m 0644 recipes-am64/am64-ppd-tuning/files/nftables-am64-ppd.conf "${OUT_DIR}/etc/nftables/am64-ppd.conf"
+
+          install -m 0644 \
+            recipes-multimedia/am62-stream-bridge/files/am62-rx-bridge.service \
+            recipes-multimedia/am62-stream-bridge/files/am64-ppd-shaper.service \
+            recipes-graphics/am62-osk/files/am62-osk.service \
+            recipes-graphics/am62-kiosk/files/am62-sway-kiosk.service \
+            recipes-graphics/am62-kiosk/files/am62-weston-kiosk.service \
+            recipes-graphics/am62-kiosk/files/am62-drm-kiosk.service \
+            recipes-support/am62-media-tuning/files/am62-zram.service \
+            recipes-support/am62-media-tuning/files/am62-irq-qos-tune.service \
+            recipes-am64/am64-ppd-tuning/files/am64-ppd-tc.service \
+            "${OUT_DIR}/lib/systemd/system/"
+
+          tar -C dist -czf "dist/am62-lite-browser-${VERSION}-aarch64.tar.gz" "am62-lite-browser-${VERSION}-aarch64"
+          (cd dist && sha256sum "am62-lite-browser-${VERSION}-aarch64.tar.gz" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload aarch64 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: am62-lite-browser-aarch64-${{ github.run_number }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

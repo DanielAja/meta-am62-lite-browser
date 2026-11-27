@@ -1,0 +1,23 @@
+# PPPD peer options for TI AM64x <-> AM62x PPD bridge (/etc/ppp/peers/am62-bridge)
+# Minimizes HDLC byte-stuffing and disables legacy VJ header compression that adds
+# latency/jitter to UDP video streams.
+
+asyncmap 0
+novj
+novjccomp
+noaccomp
+nopcomp
+mtu 1492
+mru 1492
+
+# Dedicated point-to-point board-to-board link
+noauth
+local
+persist
+maxfail 0
+holdoff 2
+lcp-echo-interval 5
+lcp-echo-failure 3
+
+# Default AM64x (local) : AM62x (remote) bridge addressing
+192.168.100.1:192.168.100.2

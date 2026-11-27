@@ -1,0 +1,6 @@
+# Defaults for am62-rx-bridge (TI AM62x receiver)
+# -l: UDP listen port from AM64 PPD shaper (default 5004)
+# -o: Local loopback UDP port for GStreamer waylandsink/kmssink (default 5006)
+# -w: SW-RLNC sliding window size in symbols (default 16)
+# -g: Loopback HTTP geometry/stats control port for <am62-video> (default 47292)
+AM62_RX_BRIDGE_ARGS="-l 5004 -o 5006 -w 16 -g 47292"

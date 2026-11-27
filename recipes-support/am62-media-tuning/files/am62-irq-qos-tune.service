@@ -1,0 +1,12 @@
+[Unit]
+Description=TI AM62x IRQ Core-0 Pinning, CPU Governor, and tidss RT QoS Tuning
+After=local-fs.target systemd-udev-settle.service am62-zram.service
+Before=am62-sway-kiosk.service am62-weston-kiosk.service am62-drm-kiosk.service am62-rx-bridge.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/am62-irq-qos-tune start
+
+[Install]
+WantedBy=multi-user.target

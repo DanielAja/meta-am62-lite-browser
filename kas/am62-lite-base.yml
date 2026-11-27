@@ -1,0 +1,50 @@
+header:
+  version: 17
+
+machine: am62xx-evm
+distro: am62-lite
+
+repos:
+  meta-am62-lite-browser:
+
+  poky:
+    url: https://git.yoctoproject.org/poky
+    branch: scarthgap
+    layers:
+      meta:
+      meta-poky:
+
+  meta-openembedded:
+    url: https://github.com/openembedded/meta-openembedded.git
+    branch: scarthgap
+    layers:
+      meta-oe:
+      meta-python:
+      meta-networking:
+      meta-filesystems:
+      meta-multimedia:
+
+  meta-arm:
+    url: https://git.yoctoproject.org/meta-arm
+    branch: scarthgap
+    layers:
+      meta-arm:
+      meta-arm-toolchain:
+
+  meta-ti:
+    url: https://git.yoctoproject.org/meta-ti
+    branch: scarthgap
+    layers:
+      meta-ti-bsp:
+      meta-ti-extras:
+
+  meta-webkit:
+    url: https://github.com/Igalia/meta-webkit.git
+    branch: scarthgap
+
+local_conf_header:
+  am62_lite_base: |
+    CONF_VERSION = "2"
+    IMAGE_FSTYPES:append = " wic.xz wic.bmap"
+    # Keep build stats lightweight
+    USER_CLASSES ?= "buildstats"

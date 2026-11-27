@@ -1,0 +1,29 @@
+#!/bin/bash
+# Launch Cog/WPE WebKit on Wayland inside the AM62x Sway kiosk session.
+# Uses verified Scarthgap Wayland platform flag `-P wl`.
+
+set -euo pipefail
+
+if [[ -r /etc/default/am62-kiosk ]]; then
+    # shellcheck disable=SC1091
+    source /etc/default/am62-kiosk
+fi
+
+export JSC_useFTLJIT="${JSC_useFTLJIT:-0}"
+if [[ -n "${JSC_useDFGJIT:-}" ]]; then
+    export JSC_useDFGJIT
+fi
+
+KIOSK_URL="${AM62_KIOSK_URL:-http://192.168.100.1/}"
+
+# Split optional extra arguments safely into an array
+EXTRA_ARGS=()
+if [[ -n "${AM62_COG_EXTRA_ARGS:-}" ]]; then
+    read -r -a EXTRA_ARGS <<< "${AM62_COG_EXTRA_ARGS}"
+fi
+
+exec /usr/bin/cog \
+    -P wl \
+    --webprocess-failure=restart \
+    "${EXTRA_ARGS[@]}" \
+    "${KIOSK_URL}"

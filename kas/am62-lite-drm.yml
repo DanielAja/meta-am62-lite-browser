@@ -1,0 +1,14 @@
+header:
+  version: 17
+  includes:
+    - kas/am62-lite-base.yml
+
+target:
+  - am62-lite-drm-image
+
+local_conf_header:
+  drm_kiosk: |
+    # Direct DRM/KMS mode: runs Cog (-P drm) directly on tidss without a compositor.
+    # Saves ~20-35 MB of RAM on 512 MB AM62x hardware.
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"

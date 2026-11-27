@@ -1,0 +1,43 @@
+[Unit]
+Description=TI AM62x Sway + WPE WebKit Kiosk Session
+After=systemd-user-sessions.service seatd.service am62-zram.service network-online.target
+Wants=seatd.service network-online.target
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+
+# AM62x tidss has only 2 planes total and no cursor plane; disable HW cursors
+Environment=WLR_NO_HARDWARE_CURSORS=1
+Environment=LIBSEAT_BACKEND=seatd
+Environment=XDG_RUNTIME_DIR=/run/kiosk
+
+# Disable WebKit FTL JIT compiler tier to save ~30-50 MB RAM on 512 MB AM62x
+# (WPE WebKit 2.44+ natively reads cgroup v2 MemoryHigh/MemoryMax below via
+# MemoryPressureMonitor.cpp at 90%/95% thresholds)
+Environment=JSC_useFTLJIT=0
+Environment=WPE_BACKEND_FDO_USE_EGL_IMAGE=1
+EnvironmentFile=-/etc/default/am62-kiosk
+
+RuntimeDirectory=kiosk
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/sway -c /etc/sway/kiosk.conf
+
+Restart=always
+RestartSec=2
+
+# Pin Sway compositor, Cog/WPE WebKit, and JS GC strictly to Core 0
+# so UI activity never preempts real-time H.264 video slice threads on Cores 1-3.
+CPUAffinity=0
+
+# Systemd cgroup v2 memory guardrails for 512 MB AM62x RAM budget
+MemoryAccounting=true
+MemoryHigh=180M
+MemoryMax=220M
+
+[Install]
+WantedBy=graphical.target

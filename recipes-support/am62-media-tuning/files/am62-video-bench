@@ -1,0 +1,184 @@
+#!/bin/bash
+# On-target video & memory profiler for TI AM62x (512 MB RAM, tidss)
+#
+# Checks:
+#   1. tidss DRM planes & NV12 capability via `modetest -M tidss -p`
+#   2. GStreamer NEON software H.264 decode (`avdec_h264 max-threads=4` -> NV12 ->
+#      `waylandsink` / `kmssink` / `fakesink`) from live UDP (port 5006) or local file
+#   3. 1 Hz RAM, zram, cgroup v2 kiosk memory, and CPU usage profiling
+
+set -euo pipefail
+
+MODE="udp"
+UDP_PORT=5006
+INPUT_FILE=""
+SINK="auto"
+THREADS="${AM62_GST_MAX_THREADS:-4}"
+DURATION=30
+WIDTH=1280
+HEIGHT=720
+FPS=30
+
+usage() {
+    cat <<EOF
+Usage: $0 [options]
+  --udp [port]         Decode Annex-B H.264 UDP stream (default: port 5006 from am62-rx-bridge)
+  --file <path>        Decode local H.264/MP4 file
+  --sink <auto|wayland|kms|fakesink>
+                       Output sink (default: auto -> waylandsink if WAYLAND_DISPLAY set, else kmssink)
+  --threads <N>        avdec_h264 max-threads (default: ${THREADS})
+  --duration <sec>     Benchmark duration in seconds (default: ${DURATION})
+  --planes-only        Only dump tidss DRM plane layout and memory summary
+  -h, --help           Show this help
+EOF
+}
+
+PLANES_ONLY=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --udp)
+            MODE="udp"
+            if [[ $# -gt 1 && "$2" =~ ^[0-9]+$ ]]; then
+                UDP_PORT="$2"
+                shift
+            fi
+            ;;
+        --file)
+            MODE="file"
+            INPUT_FILE="${2:-}"
+            shift
+            ;;
+        --sink)
+            SINK="${2:-auto}"
+            shift
+            ;;
+        --threads)
+            THREADS="${2:-4}"
+            shift
+            ;;
+        --duration)
+            DURATION="${2:-30}"
+            shift
+            ;;
+        --planes-only)
+            PLANES_ONLY=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+echo "=== TI AM62x tidss DRM Planes (modetest -M tidss -p) ==="
+if command -v modetest >/dev/null 2>&1; then
+    modetest -M tidss -p | head -n 45 || true
+else
+    echo "modetest not installed (install libdrm-tests)"
+fi
+
+echo ""
+echo "=== Baseline Memory & zram Status ==="
+awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree|CmaTotal|CmaFree):/ { printf "%-16s %s %s\n", $1, $2, $3 }' /proc/meminfo
+if [[ -r /sys/block/zram0/mm_stat ]]; then
+    echo -n "zram0 mm_stat:   "
+    cat /sys/block/zram0/mm_stat
+fi
+
+if [[ "${PLANES_ONLY}" -eq 1 ]]; then
+    exit 0
+fi
+
+if ! command -v gst-launch-1.0 >/dev/null 2>&1; then
+    echo "gst-launch-1.0 not found" >&2
+    exit 1
+fi
+
+if [[ "${SINK}" == "auto" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        SINK="wayland"
+    else
+        SINK="kms"
+    fi
+fi
+
+case "${SINK}" in
+    wayland)  SINK_ARGS=(waylandsink sync=false) ;;
+    kms)      SINK_ARGS=(kmssink driver-name=tidss force-modesetting=false sync=false) ;;
+    fakesink) SINK_ARGS=(fpsdisplaysink video-sink=fakesink text-overlay=false sync=false) ;;
+    *)
+        echo "Invalid sink: ${SINK}" >&2
+        exit 2
+        ;;
+esac
+
+if [[ "${MODE}" == "file" ]]; then
+    if [[ -z "${INPUT_FILE}" || ! -r "${INPUT_FILE}" ]]; then
+        echo "Readable input file required for --file" >&2
+        exit 2
+    fi
+    SRC_ARGS=(filesrc "location=${INPUT_FILE}" ! parsebin ! h264parse)
+else
+    SRC_ARGS=(udpsrc "port=${UDP_PORT}" buffer-size=262144 ! h264parse)
+fi
+
+echo ""
+echo "=== Starting GStreamer H.264 Decode Benchmark (${DURATION}s, threads=${THREADS}, sink=${SINK}) ==="
+echo "Pipeline: ${SRC_ARGS[*]} ! avdec_h264 max-threads=${THREADS} ! video/x-raw,format=NV12 ! ${SINK_ARGS[*]}"
+
+# Launch GStreamer pipeline in background
+gst-launch-1.0 -q \
+    "${SRC_ARGS[@]}" \
+    ! avdec_h264 max-threads="${THREADS}" \
+    ! "video/x-raw,format=NV12" \
+    ! "${SINK_ARGS[@]}" &
+GST_PID=$!
+
+cleanup() {
+    if kill -0 "${GST_PID}" 2>/dev/null; then
+        kill -INT "${GST_PID}" 2>/dev/null || true
+        wait "${GST_PID}" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT INT TERM
+
+echo ""
+printf "%-6s %-12s %-12s %-14s %-12s\n" "SEC" "AVAIL_MB" "ZRAM_ORIG_MB" "KIOSK_CUR_MB" "LOAD1"
+for ((sec = 1; sec <= DURATION; sec++)); do
+    if ! kill -0 "${GST_PID}" 2>/dev/null; then
+        echo "[am62-video-bench] pipeline exited early at t=${sec}s"
+        break
+    fi
+
+    avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+    avail_mb=$((avail_kb / 1024))
+
+    zram_mb="0"
+    if [[ -r /sys/block/zram0/mm_stat ]]; then
+        zram_orig=$(awk '{ print $1 }' /sys/block/zram0/mm_stat)
+        zram_mb=$((zram_orig / 1048576))
+    fi
+
+    kiosk_mb="n/a"
+    for cg in \
+        /sys/fs/cgroup/system.slice/am62-sway-kiosk.service/memory.current \
+        /sys/fs/cgroup/system.slice/am62-drm-kiosk.service/memory.current; do
+        if [[ -r "${cg}" ]]; then
+            bytes=$(cat "${cg}")
+            kiosk_mb=$((bytes / 1048576))
+            break
+        fi
+    done
+
+    load1=$(awk '{ print $1 }' /proc/loadavg)
+    printf "%-6d %-12d %-12s %-14s %-12s\n" "${sec}" "${avail_mb}" "${zram_mb}" "${kiosk_mb}" "${load1}"
+    sleep 1
+done
+
+echo "=== Benchmark complete ==="

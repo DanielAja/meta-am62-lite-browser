@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+/*
+ * k3-am642-r5f-ppd-pacer.dtso - TI K3 AM642 Device Tree Overlay
+ *
+ * Reserves the 2 MiB no-map shared IPC ring carveout at 0xA5000000 for
+ * lock-free Cortex-A53 (`am64-ppd-shaper`) -> Cortex-R5F (`main_r5fss0_core0`)
+ * sub-microsecond hardware PPD pacing.
+ *
+ * Build with:
+ *   dtc -@ -I dts -O dtb -o k3-am642-r5f-ppd-pacer.dtbo k3-am642-r5f-ppd-pacer.dtso
+ */
+
+/dts-v1/;
+/plugin/;
+
+&reserved_memory {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	r5f_ppd_ipc_mem: r5f-ppd-ipc-memory@a5000000 {
+		compatible = "shared-dma-pool";
+		reg = <0x00 0xa5000000 0x00 0x00200000>;
+		no-map;
+	};
+};
+
+&main_r5fss0 {
+	/* Split mode: core0 runs the 800 MHz PPD pacer with dedicated 64 KiB TCM */
+	ti,cluster-mode = <0>;
+};
+
+&main_r5fss0_core0 {
+	status = "okay";
+	/*
+	 * Standard TI AM642 SK R5FSS0 Core0 regions followed by the 2 MiB
+	 * lock-free PPD pacer shared IPC ring at 0xA5000000.
+	 */
+	memory-region = <&main_r5fss0_core0_dma_memory_region>,
+			<&main_r5fss0_core0_memory_region>,
+			<&r5f_ppd_ipc_mem>;
+	firmware-name = "am64-main-r5f0_0-pacer-fw.xer5f";
+};
