@@ -14,7 +14,9 @@
 
 #ifdef HAVE_WAYLAND
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 
 #include "am62_osk_keymap.h"
 #include "am62_osk_layout.h"

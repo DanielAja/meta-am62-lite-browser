@@ -1,0 +1,18 @@
+header:
+  version: 14
+  includes:
+    - kas/am62-lite-kirkstone-base.yml
+
+target:
+  - am62-lite-sway-image
+
+repos:
+  meta-wayland:
+    url: https://github.com/jhnc-oss/meta-wayland.git
+    branch: kirkstone
+
+local_conf_header:
+  sway_kiosk_kirkstone: |
+    # Yocto Kirkstone (4.0 LTS) Sway + WPE WebKit + am62-osk + am62-rx-bridge
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"

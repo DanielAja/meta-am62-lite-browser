@@ -1,0 +1,13 @@
+header:
+  version: 14
+  includes:
+    - kas/am62-lite-kirkstone-base.yml
+
+target:
+  - am62-lite-drm-image
+
+local_conf_header:
+  drm_kiosk_kirkstone: |
+    # Yocto Kirkstone (4.0 LTS) Direct DRM/KMS mode (no Wayland compositor)
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"

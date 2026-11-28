@@ -52,6 +52,7 @@
 #include <sys/mman.h>
 #endif
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>

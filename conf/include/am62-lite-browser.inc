@@ -19,9 +19,10 @@ PACKAGECONFIG:remove:pn-wpewebkit = " accessibility gamepad webrtc"
 # directly to tidss hardware planes without WebKit texture compositing
 EXTRA_OECMAKE:append:pn-wpewebkit = " -DUSE_EXTERNAL_HOLEPUNCH=ON"
 
-# Cog launcher: Wayland (wl), direct DRM/KMS (drm), and D-Bus remote control (dbus)
-# Explicitly omit x11, gtk4, and weston-direct-display (unused under Sway/wlroots)
-PACKAGECONFIG:pn-cog = "${@bb.utils.contains('DISTRO_FEATURES', 'wayland', 'wl', '', d)} drm dbus"
+# Cog launcher: Wayland (wl on Scarthgap/newer Kirkstone; override to "fdo" on older Kirkstone SHAs),
+# direct DRM/KMS (drm), and D-Bus remote control (dbus).
+AM62_COG_WAYLAND_PKGCONFIG ?= "wl"
+PACKAGECONFIG:pn-cog = "${@bb.utils.contains('DISTRO_FEATURES', 'wayland', '${AM62_COG_WAYLAND_PKGCONFIG}', '', d)} drm dbus"
 
 # GStreamer zero-copy Wayland & KMS sinks for tidss NV12 planes
 PACKAGECONFIG:append:pn-gstreamer1.0-plugins-bad = " wayland kms"

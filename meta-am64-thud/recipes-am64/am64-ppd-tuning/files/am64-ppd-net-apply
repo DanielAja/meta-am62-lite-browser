@@ -1,0 +1,18 @@
+#!/bin/sh
+# am64-ppd-net-apply - Apply fq pacing and TCP SYN MSS clamping on AM64 Thud (Linux 4.19+)
+set -eu
+
+IFACE="${AM64_PPD_IFACE:-ppp0}"
+
+if command -v tc >/dev/null 2>&1; then
+    tc qdisc replace dev "${IFACE}" root fq || true
+fi
+
+# Prefer iptables TCPMSS on Yocto Thud (Linux 4.19), fall back to nftables if available
+if command -v iptables >/dev/null 2>&1; then
+    if ! iptables -t mangle -C FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
+        iptables -t mangle -A FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu || true
+    fi
+elif command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/am64-ppd.conf ]; then
+    nft -f /etc/nftables/am64-ppd.conf || true
+fi

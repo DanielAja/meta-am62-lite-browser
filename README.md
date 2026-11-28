@@ -52,35 +52,45 @@ The standard TI AM623/AM625 has three hard architectural limits:
 
 ---
 
-## Quick Start
+## Quick Start — Multi-Version Yocto Compatibility (`Scarthgap` / `Kirkstone` / `Thud`)
 
-### Option 1: Drop-in Replacement in Your Existing AM62 Yocto Scarthgap Image
+| Target Hardware | Yocto Release | Layer Path to Add to `bblayers.conf` | One-Line `local.conf` Drop-In |
+| :--- | :--- | :--- | :--- |
+| **TI AM62x** (512 MB, Sway/Weston/DRM) | **Scarthgap (5.0 LTS)** | `meta-am62-lite-browser` | `require conf/include/am62-lite-browser.inc` |
+| **TI AM62x** (512 MB, Sway/Weston/DRM) | **Kirkstone (4.0 LTS)** | `meta-am62-lite-browser` | `require conf/include/am62-lite-browser.inc` |
+| **TI AM64x** (PPD Bridge + R5F Pacer) | **Scarthgap / Kirkstone** | `meta-am62-lite-browser` | `IMAGE_INSTALL:append = " packagegroup-am64-ppd-bridge"` |
+| **TI AM64x** (PPD Bridge + R5F Pacer) | **Thud (2.6 / BitBake 1.40)** | `meta-am62-lite-browser/meta-am64-thud` | `require conf/include/am64-ppd-bridge-thud.inc` |
 
-Add this layer (plus `Igalia/meta-webkit` on `scarthgap`) to `bblayers.conf`, then add one line to `conf/local.conf`:
+> **Why `meta-am64-thud/` is a sub-layer on `main`:** Yocto Thud (BitBake 1.40) only understands legacy underscore overrides (`RDEPENDS_${PN}`, `IMAGE_INSTALL_append`), whereas Kirkstone & Scarthgap require colon overrides (`RDEPENDS:${PN}`, `IMAGE_INSTALL:append`). Isolating Thud into `meta-am64-thud/` compiles the exact same C11/NEON sources (via direct `${CC}`, bypassing Meson 0.47 limits) with zero BitBake parse errors!
+
+### Option 1: Drop-in Replacement in Your Existing AM62 Yocto Build (Kirkstone or Scarthgap)
+
+Add `meta-am62-lite-browser` (plus `Igalia/meta-webkit` matching your branch: `kirkstone` or `scarthgap`) to `bblayers.conf`, then add one line to `conf/local.conf`:
 
 ```bitbake
 require conf/include/am62-lite-browser.inc
 ```
 
-> **Note:** If your existing image pulls `chromium-ozone-wayland` via a vendor `packagegroup`'s `RDEPENDS`, add a `.bbappend` for that packagegroup:
+> **Kirkstone Cog Note:** On older Kirkstone `meta-webkit` commits using Cog 0.14–0.16 where the Wayland PACKAGECONFIG is still named `fdo`, add `AM62_COG_WAYLAND_PKGCONFIG = "fdo"` in `local.conf`.
+>
+> **Vendor Packagegroup Note:** If your existing image pulls `chromium-ozone-wayland` via a vendor `packagegroup`'s `RDEPENDS`, add a `.bbappend` for that packagegroup:
 > ```bitbake
 > RDEPENDS:${PN}:remove = "chromium-ozone-wayland"
 > RDEPENDS:${PN}:append = " packagegroup-am62-lite-browser"
 > ```
 
-For your companion **TI AM64x** image, add `packagegroup-am64-ppd-bridge` to `IMAGE_INSTALL`.
-
-### Option 2: Build a Full Standalone AM62x Image via `kas`
+### Option 2: Build a Standalone AM62x Image via `kas`
 
 ```bash
-# Sway + WPE WebKit + am62-osk + am62-rx-bridge image
+# Scarthgap (5.0 LTS)
 kas-container build kas/am62-lite-sway.yml
+kas-container build kas/am62-lite-weston.yml   # 0% GPU compositing even in split-screen UI!
+kas-container build kas/am62-lite-drm.yml      # Zero compositor overhead
 
-# Weston mixed-mode 2-plane tidss image (0% GPU compositing even in split-screen UI!)
-kas-container build kas/am62-lite-weston.yml
-
-# Ultra-lean Direct DRM/KMS image (no Wayland compositor, saves ~25-35 MB RAM)
-kas-container build kas/am62-lite-drm.yml
+# Kirkstone (4.0 LTS)
+kas-container build kas/am62-lite-kirkstone-sway.yml
+kas-container build kas/am62-lite-kirkstone-weston.yml
+kas-container build kas/am62-lite-kirkstone-drm.yml
 ```
 
 Flash the resulting `.wic.xz` with `bmaptool`:

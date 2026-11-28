@@ -1,0 +1,12 @@
+[Unit]
+Description=TI AM64x PPD Egress FQ Pacing & TCP MSS Clamping (Thud / iptables+nft)
+BindsTo=sys-subsystem-net-devices-ppp0.device
+After=sys-subsystem-net-devices-ppp0.device network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/am64-ppd-net-apply
+
+[Install]
+WantedBy=sys-subsystem-net-devices-ppp0.device

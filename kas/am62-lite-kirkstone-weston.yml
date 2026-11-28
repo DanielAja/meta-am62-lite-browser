@@ -1,0 +1,13 @@
+header:
+  version: 14
+  includes:
+    - kas/am62-lite-kirkstone-base.yml
+
+target:
+  - am62-lite-weston-image
+
+local_conf_header:
+  weston_kiosk_kirkstone: |
+    # Yocto Kirkstone (4.0 LTS) Weston mixed-mode 2-plane tidss (VID NV12 + VIDL UI)
+    AM62_KIOSK_URL ?= "http://192.168.100.1/"
+    AM62_GST_MAX_THREADS ?= "4"
