@@ -13,6 +13,43 @@ permissions:
   contents: write
 
 jobs:
+  yocto-recipe-audit:
+    name: Yocto Multi-Layer Recipe, YAML & JS Shim Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install audit dependencies (PyYAML)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+
+      - name: Run multi-layer BitBake recipe, SRC_URI & syntax audit
+        run: ./scripts/check-layer.sh
+
+      - name: Verify PyYAML parsing of all kas (Scarthgap + Kirkstone) & workflow manifests
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, yaml
+
+          kas_files = sorted(pathlib.Path("kas").glob("*.yml"))
+          wf_files = sorted(pathlib.Path(".github/workflows").glob("*.yml"))
+          assert kas_files, "No kas/*.yml manifests found!"
+          assert any("kirkstone" in p.name for p in kas_files), "Missing Kirkstone kas manifests!"
+          assert any("kirkstone" not in p.name for p in kas_files), "Missing Scarthgap kas manifests!"
+
+          for p in kas_files + wf_files:
+              data = yaml.safe_load(p.read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and data, f"{p}: empty or non-mapping YAML"
+              print(f"OK (PyYAML): {p}")
+          PY
+
+      - name: Syntax-check WPE/Cog JavaScript shims
+        run: |
+          node --check recipes-graphics/am62-kiosk/files/am62-touch-shim.js
+          node --check recipes-graphics/am62-kiosk/files/am62-video-shim.js
+
   test-and-lint:
     name: Native Unit Tests & Layer Validation
     runs-on: ubuntu-24.04
@@ -72,7 +109,7 @@ jobs:
 
   cross-build-aarch64:
     name: Cross-Compile Cortex-A53 aarch64 Release Artifacts
-    needs: test-and-lint
+    needs: [yocto-recipe-audit, test-and-lint]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository

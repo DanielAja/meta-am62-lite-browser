@@ -1,18 +1,44 @@
 #!/bin/sh
-# am64-ppd-net-apply - Apply fq pacing and TCP SYN MSS clamping on AM64 Thud (Linux 4.19+)
+# am64-ppd-net-apply - Optional qdisc pacing and TCP SYN MSS clamping for AM64 PPD bridge
+# Non-destructive by default: does nothing when AM64_PPD_QDISC="none" and AM64_PPD_MSS_CLAMP="0".
 set -eu
 
-IFACE="${AM64_PPD_IFACE:-ppp0}"
-
-if command -v tc >/dev/null 2>&1; then
-    tc qdisc replace dev "${IFACE}" root fq || true
+DEFAULTS="/etc/default/am64-ppd-tuning"
+if [ -r "${DEFAULTS}" ]; then
+    # shellcheck disable=SC1090
+    . "${DEFAULTS}"
 fi
 
-# Prefer iptables TCPMSS on Yocto Thud (Linux 4.19), fall back to nftables if available
-if command -v iptables >/dev/null 2>&1; then
-    if ! iptables -t mangle -C FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
-        iptables -t mangle -A FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu || true
+IFACE="${AM64_PPD_IFACE:-ppp0}"
+QDISC="${AM64_PPD_QDISC:-none}"
+CAKE_BW="${AM64_PPD_CAKE_BANDWIDTH:-}"
+MSS_CLAMP="${AM64_PPD_MSS_CLAMP:-0}"
+
+if [ "${QDISC}" != "none" ] && [ -n "${QDISC}" ] && command -v tc >/dev/null 2>&1; then
+    case "${QDISC}" in
+        fq)
+            tc qdisc replace dev "${IFACE}" root fq || true
+            ;;
+        cake)
+            if [ -n "${CAKE_BW}" ]; then
+                tc qdisc replace dev "${IFACE}" root cake bandwidth "${CAKE_BW}" overhead 8 mpu 64 diffserv4 nat rtt 20ms memlimit 256k || true
+            else
+                tc qdisc replace dev "${IFACE}" root cake overhead 8 mpu 64 diffserv4 nat rtt 20ms memlimit 256k || true
+            fi
+            ;;
+        *)
+            echo "am64-ppd-net-apply: unknown AM64_PPD_QDISC='${QDISC}', skipping" >&2
+            ;;
+    esac
+fi
+
+if [ "${MSS_CLAMP}" = "1" ]; then
+    # Prefer iptables TCPMSS on Yocto Thud (Linux 4.19), fall back to nftables if available
+    if command -v iptables >/dev/null 2>&1; then
+        if ! iptables -t mangle -C FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
+            iptables -t mangle -A FORWARD -o "${IFACE}" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu || true
+        fi
+    elif command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/am64-ppd.conf ]; then
+        nft -f /etc/nftables/am64-ppd.conf || true
     fi
-elif command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/am64-ppd.conf ]; then
-    nft -f /etc/nftables/am64-ppd.conf || true
 fi

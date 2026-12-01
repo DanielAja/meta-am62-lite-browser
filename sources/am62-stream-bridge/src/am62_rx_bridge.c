@@ -118,9 +118,11 @@ typedef struct {
     bool             raw_cobs_mode;
 
     /* Optional in-process slice-threaded H.264 decoder + direct CMA DMA-BUF pool */
-    bool               use_inproc_dec;
-    am62_dmabuf_pool_t dmabuf_pool;
-    am62_h264_dec_t   *h264_dec;
+    bool                    use_inproc_dec;
+    uint32_t                dec_threads;
+    am62_h264_thread_mode_t dec_thread_mode;
+    am62_dmabuf_pool_t      dmabuf_pool;
+    am62_h264_dec_t        *h264_dec;
 
     /* Hole-punch geometry synced from browser <am62-video> shim */
     int32_t          rect_x, rect_y, rect_w, rect_h, rect_z_order;
@@ -422,7 +424,7 @@ static void handle_http_client(int listen_fd, bridge_state_t *st, const am62_rln
         "Access-Control-Allow-Headers: Content-Type\r\n"
         "Connection: close\r\n";
 
-    char resp[1024];
+    char resp[1280];
     int rlen = 0;
 
     if (strcmp(method, "OPTIONS") == 0) {
@@ -438,7 +440,7 @@ static void handle_http_client(int listen_fd, bridge_state_t *st, const am62_rln
         const char *body = strstr(req, "\r\n\r\n");
         body = body ? (body + 4) : "";
 
-        char json[512];
+        char json[768];
         int jlen = 0;
         const char *status = "200 OK";
 
@@ -472,11 +474,22 @@ static void handle_http_client(int listen_fd, bridge_state_t *st, const am62_rln
                                           ? (uint16_t)(st->decode_ewma_ms * 10.0 + 0.5)
                                           : (uint16_t)atomic_load_explicit(&st->consumer_ewma_x10,
                                                                            memory_order_relaxed));
+            const char *tmode = (st->use_inproc_dec && st->h264_dec)
+                                    ? am62_h264_thread_mode_name(
+                                          am62_h264_dec_effective_thread_mode(st->h264_dec))
+                                    : am62_h264_thread_mode_name(st->dec_thread_mode);
+            uint32_t eff_threads = (st->use_inproc_dec && st->h264_dec)
+                                       ? am62_h264_dec_effective_threads(st->h264_dec)
+                                       : st->dec_threads;
+            uint64_t ss_fallbacks = (st->use_inproc_dec && st->h264_dec)
+                                        ? am62_h264_dec_single_slice_fallbacks(st->h264_dec)
+                                        : 0ull;
             jlen = snprintf(json, sizeof(json),
                             "{\"ok\":true,\"rx_sys\":%llu,\"rx_rep\":%llu,"
                             "\"recovered\":%llu,\"drops\":%llu,\"hist_cancels\":%llu,"
                             "\"loss_pm\":%.1f,\"decode_ms_x10\":%u,\"free_ram_mb\":%u,"
                             "\"mlock\":%s,\"raw_cobs\":%s,\"raw_crc_err\":%llu,"
+                            "\"thread_mode\":\"%s\",\"threads\":%u,\"single_slice_fallbacks\":%llu,"
                             "\"rect\":{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"visible\":%s}}",
                             (unsigned long long)dec->rx_systematic,
                             (unsigned long long)dec->rx_repair,
@@ -487,6 +500,7 @@ static void handle_http_client(int listen_fd, bridge_state_t *st, const am62_rln
                             st->mlock_active ? "true" : "false",
                             st->raw_cobs_mode ? "true" : "false",
                             (unsigned long long)st->raw_rx.crc_errors,
+                            tmode, (unsigned)eff_threads, (unsigned long long)ss_fallbacks,
                             st->rect_x, st->rect_y, st->rect_w, st->rect_h,
                             st->rect_visible ? "true" : "false");
         } else {
@@ -595,11 +609,29 @@ static void on_raw_cobs_frame(const uint8_t *frame, size_t len, void *user_ctx) 
     dispatch_wire_packet(ctx->dec, frame, len);
 }
 
+static bool parse_thread_mode(const char *arg, am62_h264_thread_mode_t *out) {
+    if (!arg || !out) return false;
+    if (strcmp(arg, "auto") == 0) {
+        *out = AM62_THREAD_AUTO;
+        return true;
+    }
+    if (strcmp(arg, "slice") == 0) {
+        *out = AM62_THREAD_SLICE;
+        return true;
+    }
+    if (strcmp(arg, "frame") == 0) {
+        *out = AM62_THREAD_FRAME;
+        return true;
+    }
+    return false;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [-l listen_port | -R raw_cobs_dev] [-o local_udp_port | -S (stdout)] "
-            "[-w rlnc_win] [-g http_ctrl_port] [-u unix_sock_path] [-D WxH (inproc H264 dec)]\n"
-            "  Defaults: -l 5004 -o 5006 -w 16 -g 47292 -u /run/am62-video-bridge.sock\n",
+            "[-w rlnc_win] [-g http_ctrl_port] [-u unix_sock_path] [-D WxH (inproc H264 dec)] "
+            "[-t decode_threads(1..4)] [-M auto|slice|frame]\n"
+            "  Defaults: -l 5004 -o 5006 -w 16 -g 47292 -u /run/am62-video-bridge.sock -t 4 -M auto\n",
             prog);
 }
 
@@ -612,9 +644,11 @@ int main(int argc, char **argv) {
     uint32_t rlnc_win = 16;
     bool use_stdout = false;
     uint32_t dec_w = 0, dec_h = 0;
+    uint32_t dec_threads = 4u;
+    am62_h264_thread_mode_t dec_thread_mode = AM62_THREAD_AUTO;
 
     int opt;
-    while ((opt = getopt(argc, argv, "l:o:w:g:u:R:D:Sh")) != -1) {
+    while ((opt = getopt(argc, argv, "l:o:w:g:u:R:D:t:M:Sh")) != -1) {
         switch (opt) {
         case 'l': listen_port    = (uint16_t)atoi(optarg); break;
         case 'o': out_port       = (uint16_t)atoi(optarg); break;
@@ -626,6 +660,19 @@ int main(int argc, char **argv) {
             if (sscanf(optarg, "%ux%u", &dec_w, &dec_h) != 2) {
                 dec_w = 1280u;
                 dec_h = 720u;
+            }
+            break;
+        case 't': {
+            int t = atoi(optarg);
+            if (t < 1) t = 1;
+            if (t > 4) t = 4;
+            dec_threads = (uint32_t)t;
+            break;
+        }
+        case 'M':
+            if (!parse_thread_mode(optarg, &dec_thread_mode)) {
+                fprintf(stderr, "Invalid thread mode: %s (expected auto|slice|frame)\n", optarg);
+                return 1;
             }
             break;
         case 'S': use_stdout     = true; break;
@@ -641,6 +688,8 @@ int main(int argc, char **argv) {
     st.use_stdout = use_stdout;
     st.raw_cobs_mode = (raw_dev_path != NULL && *raw_dev_path != '\0');
     st.mlock_active = try_mlockall_pages();
+    st.dec_threads = dec_threads;
+    st.dec_thread_mode = dec_thread_mode;
     am62_raw_rx_init(&st.raw_rx);
 
     pthread_mutex_init(&st.wake_mu, NULL);
@@ -658,7 +707,8 @@ int main(int argc, char **argv) {
                                   AM62_DMABUF_DEFAULT_SLOTS, NULL)) {
             am62_h264_dec_cfg_t dcfg;
             memset(&dcfg, 0, sizeof(dcfg));
-            dcfg.thread_count            = 4u;
+            dcfg.thread_count            = dec_threads;
+            dcfg.thread_mode             = dec_thread_mode;
             dcfg.skip_loop_filter_nonref = false;
             dcfg.enable_direct_y         = true;
             dcfg.dmabuf_pool             = &st.dmabuf_pool;

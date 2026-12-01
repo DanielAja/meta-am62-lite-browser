@@ -1,8 +1,27 @@
 # Runtime configuration for AM62x WPE WebKit / Cog kiosk
-# Sourced by am62-sway-kiosk.service, am62-drm-kiosk.service, and am62-browser-launch
+# Sourced by am62-sway-kiosk.service, am62-drm-kiosk.service, am62-browser-launch,
+# and am62-device-probe
 
-# Initial URL loaded by Cog
-AM62_KIOSK_URL="http://192.168.100.1/"
+# Initial / fallback URL loaded by Cog
+AM62_KIOSK_URL="http://169.254.254.1/"
+
+# Optional space-separated candidate device/sensor URLs probed by am62-device-probe
+# (e.g. "http://169.254.254.1/ http://169.254.254.10/"). Leave empty to disable probing.
+AM62_PROBE_URLS=""
+
+# Probe polling interval and per-URL timeout in seconds (used by am62-device-probe)
+AM62_PROBE_INTERVAL=5
+AM62_PROBE_TIMEOUT=2
+
+# Cog platform plugin selection: auto | wl | fdo | drm
+# "auto" selects wl on Cog 0.14-0.18+ and falls back to fdo on older Cog 0.12 builds
+AM62_COG_PLATFORM="auto"
+
+# Keep Cog non-fullscreen under Sway so am62-osk layer-shell exclusive_zone resizes it
+AM62_COG_FULLSCREEN=0
+
+# Enable Cog D-Bus control interface (automatically enabled when AM62_PROBE_URLS is non-empty)
+AM62_COG_DBUS=0
 
 # Optional extra CLI arguments passed to Cog
 AM62_COG_EXTRA_ARGS=""

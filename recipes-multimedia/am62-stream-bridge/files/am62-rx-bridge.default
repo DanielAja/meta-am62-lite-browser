@@ -3,4 +3,8 @@
 # -o: Local loopback UDP port for GStreamer waylandsink/kmssink (default 5006)
 # -w: SW-RLNC sliding window size in symbols (default 16)
 # -g: Loopback HTTP geometry/stats control port for <am62-video> (default 47292)
+# -t: In-process H.264 decoder thread count (1..4, default 4)
+# -M: In-process H.264 decoder threading mode (auto|slice|frame, default auto)
+AM62_RX_DECODE_THREADS="4"
+AM62_RX_THREAD_MODE="auto"
 AM62_RX_BRIDGE_ARGS="-l 5004 -o 5006 -w 16 -g 47292"

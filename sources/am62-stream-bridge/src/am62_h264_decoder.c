@@ -49,6 +49,16 @@ struct am62_h264_dec {
     double              decode_ewma_ms;
     _Atomic uint32_t    decode_ewma_x10;
 
+    /* Threading state & single-slice auto-fallback tracking */
+    am62_h264_thread_mode_t effective_thread_mode;
+    uint32_t            effective_threads;
+    uint32_t            consecutive_single_slice_aus;
+    uint32_t            last_au_slices;
+    uint64_t            single_slice_fallbacks;
+    _Atomic uint32_t    effective_mode_atomic;
+    _Atomic uint32_t    effective_threads_atomic;
+    _Atomic uint64_t    single_slice_fallbacks_atomic;
+
     /* Statistics */
     uint64_t            frames_decoded;
     uint64_t            direct_y_frames;
@@ -57,6 +67,7 @@ struct am62_h264_dec {
     uint64_t            pool_drops;
 
 #ifdef HAVE_LIBAVCODEC
+    const AVCodec       *codec;
     AVCodecContext      *avctx;
     AVCodecParserContext *parser;
     AVPacket            *pkt;
@@ -231,7 +242,109 @@ static int drain_avcodec_frames(am62_h264_dec_t *dec, uint64_t t0_us, uint64_t p
     return emitted;
 }
 
+static bool open_avcodec_ctx(am62_h264_dec_t *dec,
+                             am62_h264_thread_mode_t mode,
+                             uint32_t threads) {
+    AVCodecContext *ctx = avcodec_alloc_context3(dec->codec);
+    if (!ctx) {
+        return false;
+    }
+
+    ctx->thread_type      = (mode == AM62_THREAD_FRAME) ? FF_THREAD_FRAME : FF_THREAD_SLICE;
+    ctx->thread_count     = (int)threads;
+    ctx->flags           |= AV_CODEC_FLAG_LOW_DELAY;
+    ctx->flags2          |= AV_CODEC_FLAG2_FAST;
+    ctx->skip_loop_filter = dec->cfg.skip_loop_filter_nonref
+                                ? AVDISCARD_NONREF
+                                : AVDISCARD_DEFAULT;
+    ctx->opaque           = dec;
+    if (dec->cfg.enable_direct_y) {
+        ctx->get_buffer2 = am62_h264_get_buffer2;
+    }
+
+    if (avcodec_open2(ctx, dec->codec, NULL) < 0) {
+        avcodec_free_context(&ctx);
+        return false;
+    }
+
+    if (dec->avctx) {
+        avcodec_free_context(&dec->avctx);
+    }
+    dec->avctx = ctx;
+    return true;
+}
+
 #endif /* HAVE_LIBAVCODEC */
+
+uint32_t am62_h264_count_vcl_slices(const uint8_t *annexb_data, size_t len) {
+    if (!annexb_data || len < 4u) {
+        return 0u;
+    }
+    uint32_t slices = 0u;
+    size_t i = 0u;
+    while (i + 3u < len) {
+        if (annexb_data[i] == 0x00u && annexb_data[i + 1u] == 0x00u) {
+            size_t sc = 0u;
+            if (annexb_data[i + 2u] == 0x01u) {
+                sc = 3u;
+            } else if (i + 4u < len && annexb_data[i + 2u] == 0x00u && annexb_data[i + 3u] == 0x01u) {
+                sc = 4u;
+            }
+            if (sc > 0u && i + sc < len) {
+                uint8_t nal_type = annexb_data[i + sc] & 0x1Fu;
+                if (nal_type == 1u || nal_type == 5u) {
+                    slices++;
+                }
+                i += sc + 1u;
+                continue;
+            }
+        }
+        i++;
+    }
+    return slices;
+}
+
+static void maybe_fallback_single_slice(am62_h264_dec_t *dec, uint32_t vcl_slices) {
+    if (vcl_slices == 0u) {
+        return;
+    }
+    dec->last_au_slices = vcl_slices;
+
+    if (dec->cfg.thread_mode != AM62_THREAD_AUTO ||
+        dec->effective_thread_mode != AM62_THREAD_SLICE ||
+        dec->cfg.thread_count <= 1u) {
+        return;
+    }
+
+    if (vcl_slices == 1u) {
+        dec->consecutive_single_slice_aus++;
+        if (dec->consecutive_single_slice_aus >= 3u) {
+            uint32_t frame_threads = (dec->cfg.thread_count > 3u) ? 3u : dec->cfg.thread_count;
+#ifdef HAVE_LIBAVCODEC
+            /* Flush pending frames before re-opening context in FF_THREAD_FRAME mode */
+            (void)am62_h264_dec_flush(dec);
+            if (!open_avcodec_ctx(dec, AM62_THREAD_FRAME, frame_threads)) {
+                return;
+            }
+#endif
+            dec->effective_thread_mode = AM62_THREAD_FRAME;
+            dec->effective_threads     = frame_threads;
+            dec->single_slice_fallbacks++;
+            atomic_store_explicit(&dec->effective_mode_atomic,
+                                  (uint32_t)dec->effective_thread_mode,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&dec->effective_threads_atomic,
+                                  dec->effective_threads,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&dec->single_slice_fallbacks_atomic,
+                                  dec->single_slice_fallbacks,
+                                  memory_order_relaxed);
+        }
+    } else {
+        /* Multi-slice AU detected: reset single-slice streak and stay in FF_THREAD_SLICE */
+        dec->consecutive_single_slice_aus = 0u;
+    }
+}
 
 am62_h264_dec_t *am62_h264_dec_create(const am62_h264_dec_cfg_t *cfg) {
     if (!cfg || !cfg->dmabuf_pool || cfg->dmabuf_pool->num_slots == 0) {
@@ -244,10 +357,24 @@ am62_h264_dec_t *am62_h264_dec_create(const am62_h264_dec_cfg_t *cfg) {
     }
 
     dec->cfg = *cfg;
-    if (dec->cfg.thread_count == 0) {
+    if (dec->cfg.thread_count == 0u) {
+        dec->cfg.thread_count = 4u;
+    } else if (dec->cfg.thread_count > 4u) {
         dec->cfg.thread_count = 4u;
     }
+
+    if (dec->cfg.thread_mode == AM62_THREAD_FRAME) {
+        dec->effective_thread_mode = AM62_THREAD_FRAME;
+        dec->effective_threads = (dec->cfg.thread_count > 3u) ? 3u : dec->cfg.thread_count;
+    } else {
+        dec->effective_thread_mode = AM62_THREAD_SLICE;
+        dec->effective_threads = dec->cfg.thread_count;
+    }
+
     atomic_init(&dec->decode_ewma_x10, 0u);
+    atomic_init(&dec->effective_mode_atomic, (uint32_t)dec->effective_thread_mode);
+    atomic_init(&dec->effective_threads_atomic, dec->effective_threads);
+    atomic_init(&dec->single_slice_fallbacks_atomic, 0ull);
 
     for (uint32_t i = 0; i < dec->cfg.dmabuf_pool->num_slots; i++) {
         dec->slot_refs[i].pool = dec->cfg.dmabuf_pool;
@@ -255,34 +382,17 @@ am62_h264_dec_t *am62_h264_dec_create(const am62_h264_dec_cfg_t *cfg) {
     }
 
 #ifdef HAVE_LIBAVCODEC
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-    if (!codec) {
+    dec->codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!dec->codec) {
         free(dec);
         return NULL;
     }
 
-    dec->avctx = avcodec_alloc_context3(codec);
     dec->parser = av_parser_init(AV_CODEC_ID_H264);
     dec->pkt = av_packet_alloc();
     dec->frame = av_frame_alloc();
-    if (!dec->avctx || !dec->parser || !dec->pkt || !dec->frame) {
-        am62_h264_dec_destroy(dec);
-        return NULL;
-    }
-
-    dec->avctx->thread_type      = FF_THREAD_SLICE;
-    dec->avctx->thread_count     = (int)dec->cfg.thread_count;
-    dec->avctx->flags           |= AV_CODEC_FLAG_LOW_DELAY;
-    dec->avctx->flags2          |= AV_CODEC_FLAG2_FAST;
-    dec->avctx->skip_loop_filter = dec->cfg.skip_loop_filter_nonref
-                                       ? AVDISCARD_NONREF
-                                       : AVDISCARD_DEFAULT;
-    dec->avctx->opaque           = dec;
-    if (dec->cfg.enable_direct_y) {
-        dec->avctx->get_buffer2 = am62_h264_get_buffer2;
-    }
-
-    if (avcodec_open2(dec->avctx, codec, NULL) < 0) {
+    if (!dec->parser || !dec->pkt || !dec->frame ||
+        !open_avcodec_ctx(dec, dec->effective_thread_mode, dec->effective_threads)) {
         am62_h264_dec_destroy(dec);
         return NULL;
     }
@@ -392,6 +502,9 @@ int am62_h264_dec_feed(am62_h264_dec_t *dec,
         remaining -= consumed;
 
         if (out_size > 0) {
+            uint32_t vcl_slices = am62_h264_count_vcl_slices(out_data, (size_t)out_size);
+            maybe_fallback_single_slice(dec, vcl_slices);
+
             uint64_t t0 = dec_now_us();
             dec->pkt->data = out_data;
             dec->pkt->size = out_size;
@@ -412,6 +525,8 @@ int am62_h264_dec_feed(am62_h264_dec_t *dec,
     if (!annexb_has_vcl_slice(annexb_data, len, &seed)) {
         return 0; /* SPS/PPS/SEI-only chunk: wait for slice NAL */
     }
+    uint32_t vcl_slices = am62_h264_count_vcl_slices(annexb_data, len);
+    maybe_fallback_single_slice(dec, vcl_slices);
 
     uint64_t t0 = dec_now_us();
     am62_dmabuf_pool_t *pool = dec->cfg.dmabuf_pool;
@@ -476,15 +591,44 @@ uint16_t am62_h264_dec_ewma_ms_x10(const am62_h264_dec_t *dec) {
     return (uint16_t)atomic_load_explicit(&dec->decode_ewma_x10, memory_order_relaxed);
 }
 
+am62_h264_thread_mode_t am62_h264_dec_effective_thread_mode(const am62_h264_dec_t *dec) {
+    if (!dec) return AM62_THREAD_SLICE;
+    return (am62_h264_thread_mode_t)atomic_load_explicit(&dec->effective_mode_atomic,
+                                                         memory_order_relaxed);
+}
+
+uint32_t am62_h264_dec_effective_threads(const am62_h264_dec_t *dec) {
+    if (!dec) return 0u;
+    return atomic_load_explicit(&dec->effective_threads_atomic, memory_order_relaxed);
+}
+
+uint64_t am62_h264_dec_single_slice_fallbacks(const am62_h264_dec_t *dec) {
+    if (!dec) return 0ull;
+    return atomic_load_explicit(&dec->single_slice_fallbacks_atomic, memory_order_relaxed);
+}
+
+const char *am62_h264_thread_mode_name(am62_h264_thread_mode_t mode) {
+    switch (mode) {
+    case AM62_THREAD_AUTO:  return "auto";
+    case AM62_THREAD_SLICE: return "slice";
+    case AM62_THREAD_FRAME: return "frame";
+    default:                return "unknown";
+    }
+}
+
 void am62_h264_dec_get_stats(const am62_h264_dec_t *dec, am62_h264_dec_stats_t *out) {
     if (!dec || !out) return;
-    out->frames_decoded  = dec->frames_decoded;
-    out->direct_y_frames = dec->direct_y_frames;
-    out->fallback_frames = dec->fallback_frames;
-    out->decode_errors   = dec->decode_errors;
-    out->pool_drops      = dec->pool_drops;
-    out->decode_ewma_ms  = dec->decode_ewma_ms;
-    out->decode_ewma_x10 = am62_h264_dec_ewma_ms_x10(dec);
+    out->frames_decoded         = dec->frames_decoded;
+    out->direct_y_frames        = dec->direct_y_frames;
+    out->fallback_frames        = dec->fallback_frames;
+    out->decode_errors          = dec->decode_errors;
+    out->pool_drops             = dec->pool_drops;
+    out->decode_ewma_ms         = dec->decode_ewma_ms;
+    out->decode_ewma_x10        = am62_h264_dec_ewma_ms_x10(dec);
+    out->effective_thread_mode  = dec->effective_thread_mode;
+    out->effective_threads      = dec->effective_threads;
+    out->single_slice_fallbacks = dec->single_slice_fallbacks;
+    out->last_au_slices         = dec->last_au_slices;
 }
 
 const char *am62_h264_dec_backend_name(void) {

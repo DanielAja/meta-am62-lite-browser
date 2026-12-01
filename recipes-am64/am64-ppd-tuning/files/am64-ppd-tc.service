@@ -1,13 +1,13 @@
 [Unit]
-Description=Configure lightweight fq packet pacing qdisc on AM64x ppp0 bridge
-After=sys-subsystem-net-devices-ppp0.device
+Description=Optional TI AM64x PPD Egress Qdisc & TCP MSS Clamping
+After=sys-subsystem-net-devices-ppp0.device network.target
 BindsTo=sys-subsystem-net-devices-ppp0.device
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/sbin/tc qdisc replace dev ppp0 root fq
-ExecStartPost=-/usr/sbin/nft -f /etc/nftables/am64-ppd.conf
+EnvironmentFile=-/etc/default/am64-ppd-tuning
+ExecStart=/usr/sbin/am64-ppd-net-apply
 
 [Install]
 WantedBy=sys-subsystem-net-devices-ppp0.device

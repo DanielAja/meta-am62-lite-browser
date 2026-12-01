@@ -5,8 +5,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment="AM64_SHAPER_BIND_ADDR=127.0.0.1"
+Environment="AM64_SHAPER_LISTEN_PORT=5000"
+Environment="AM64_SHAPER_DST_IP=169.254.254.2"
+Environment="AM64_SHAPER_DST_PORT=5004"
+Environment="AM64_SHAPER_MAX_KBPS=3500"
+Environment="AM64_PPD_SHAPER_ARGS=-w 16"
 EnvironmentFile=-/etc/default/am64-ppd-shaper
-ExecStart=/usr/bin/am64-ppd-shaper $AM64_PPD_SHAPER_ARGS
+ExecStart=/usr/bin/am64-ppd-shaper -L ${AM64_SHAPER_BIND_ADDR} -i ${AM64_SHAPER_LISTEN_PORT} -d ${AM64_SHAPER_DST_IP} -p ${AM64_SHAPER_DST_PORT} -b ${AM64_SHAPER_MAX_KBPS} $AM64_PPD_SHAPER_ARGS
 Restart=always
 RestartSec=1
 

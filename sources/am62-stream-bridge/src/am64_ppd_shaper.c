@@ -230,23 +230,25 @@ static void send_packet_paced(int tx_fd,
 
 static void usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [-i listen_port] [-d am62_ip -p am62_port | -R raw_cobs_dev] "
+            "Usage: %s [-L bind_addr] [-i listen_port] [-d am62_ip -p am62_port | -R raw_cobs_dev] "
             "[-b max_kbps] [-w rlnc_win]\n"
-            "  Defaults: -i 5000 -d 192.168.100.2 -p 5004 -b 3500 -w 16\n",
+            "  Defaults: -L 127.0.0.1 -i 5000 -d 169.254.254.2 -p 5004 -b 3500 -w 16\n",
             prog);
 }
 
 int main(int argc, char **argv) {
+    const char *bind_ip = "127.0.0.1";
     uint16_t in_port = 5000;
     uint16_t out_port = 5004;
-    const char *dst_ip = "192.168.100.2";
+    const char *dst_ip = "169.254.254.2";
     const char *raw_dev_path = NULL;
     uint32_t max_kbps = 3500;
     uint32_t rlnc_win = 16;
 
     int opt;
-    while ((opt = getopt(argc, argv, "i:d:p:b:w:R:h")) != -1) {
+    while ((opt = getopt(argc, argv, "L:i:d:p:b:w:R:h")) != -1) {
         switch (opt) {
+        case 'L': bind_ip      = optarg; break;
         case 'i': in_port      = (uint16_t)atoi(optarg); break;
         case 'd': dst_ip       = optarg; break;
         case 'p': out_port     = (uint16_t)atoi(optarg); break;
@@ -293,7 +295,12 @@ int main(int argc, char **argv) {
     struct sockaddr_in bind_addr;
     memset(&bind_addr, 0, sizeof(bind_addr));
     bind_addr.sin_family = AF_INET;
-    bind_addr.sin_addr.s_addr = INADDR_ANY;
+    if (inet_pton(AF_INET, bind_ip, &bind_addr.sin_addr) != 1) {
+        fprintf(stderr, "Invalid bind address: %s\n", bind_ip);
+        close(rx_fd);
+        close(tx_fd);
+        return 1;
+    }
     bind_addr.sin_port = htons(in_port);
     if (bind(rx_fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
         perror("bind");
@@ -316,8 +323,8 @@ int main(int argc, char **argv) {
     }
 
     fprintf(stderr,
-            "[am64-ppd-shaper] backend=%s listen=:%u -> %s (raw_cobs=%s) max=%ukbps win=%u\n",
-            am62_gf256_backend_name(), in_port,
+            "[am64-ppd-shaper] backend=%s listen=%s:%u -> %s (raw_cobs=%s) max=%ukbps win=%u\n",
+            am62_gf256_backend_name(), bind_ip, in_port,
             raw_cobs_mode ? raw_dev_path : dst_ip,
             raw_cobs_mode ? "yes" : "no",
             max_kbps, rlnc_win);

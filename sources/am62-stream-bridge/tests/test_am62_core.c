@@ -370,6 +370,29 @@ static void test_nv12_packer(void) {
     printf("[PASS] YUV420p->NV12 720p packer | %.3f ms/frame (%.0f fps ceiling)\n",
            ms_per_frame, 1000.0 / ms_per_frame);
 
+    /* Verify 180-degree NEON pre-rotation (for AM62x tidss under Sway transform 180) */
+    am62_yuv420p_to_nv12_rot180(sy, W, su, W / 2, sv, W / 2, dy, W, duv, W, W, H);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            assert(dy[y * W + x] == sy[(H - 1 - y) * W + (W - 1 - x)]);
+        }
+    }
+    for (int y = 0; y < H / 2; y++) {
+        for (int x = 0; x < W / 2; x++) {
+            int sy_idx = (H / 2 - 1 - y) * (W / 2) + (W / 2 - 1 - x);
+            assert(duv[y * W + x * 2]     == su[sy_idx]);
+            assert(duv[y * W + x * 2 + 1] == sv[sy_idx]);
+        }
+    }
+    double rt0 = now_sec();
+    for (int f = 0; f < frames; f++) {
+        am62_yuv420p_to_nv12_rot180(sy, W, su, W / 2, sv, W / 2, dy, W, duv, W, W, H);
+    }
+    double rt1 = now_sec();
+    double rms = ((rt1 - rt0) * 1000.0) / frames;
+    printf("[PASS] YUV420p->NV12 rot180 720p NEON pre-rotate | %.3f ms/frame (%.0f fps ceiling)\n",
+           rms, 1000.0 / rms);
+
     free(sy); free(su); free(sv); free(dy); free(duv);
 }
 
@@ -622,6 +645,103 @@ static void test_h264_decoder_and_telemetry(void) {
     am62_dmabuf_pool_destroy(&pool);
 }
 
+static void test_h264_decoder_threading_auto_fallback(void) {
+    /* Verify Annex-B VCL slice counter (NAL types 1 and 5 only) */
+    const uint8_t sps_pps[] = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1F,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80
+    };
+    const uint8_t single_slice_au[] = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1F, /* SPS (non-VCL) */
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x99, 0xAA  /* 1 IDR slice */
+    };
+    const uint8_t four_slice_au[] = {
+        0x00, 0x00, 0x00, 0x01, 0x41, 0x01, 0xAA, 0xBB, /* Slice 1 (type 1) */
+        0x00, 0x00, 0x01,       0x41, 0x02, 0xCC, 0xDD, /* Slice 2 (3-byte start code) */
+        0x00, 0x00, 0x00, 0x01, 0x41, 0x03, 0xEE, 0xFF, /* Slice 3 */
+        0x00, 0x00, 0x01,       0x41, 0x04, 0x11, 0x22  /* Slice 4 */
+    };
+    assert(am62_h264_count_vcl_slices(sps_pps, sizeof(sps_pps)) == 0u);
+    assert(am62_h264_count_vcl_slices(single_slice_au, sizeof(single_slice_au)) == 1u);
+    assert(am62_h264_count_vcl_slices(four_slice_au, sizeof(four_slice_au)) == 4u);
+
+    am62_dmabuf_pool_t pool;
+    assert(am62_dmabuf_pool_init(&pool, 1280u, 720u, AM62_DMABUF_DEFAULT_SLOTS, NULL));
+
+    /* Case 1: AM62_THREAD_AUTO with 4 threads falls back to AM62_THREAD_FRAME (3 threads)
+     * after 3 consecutive single-slice AUs. */
+    am62_h264_dec_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.thread_count    = 4u;
+    cfg.thread_mode     = AM62_THREAD_AUTO;
+    cfg.enable_direct_y = true;
+    cfg.dmabuf_pool     = &pool;
+
+    am62_h264_dec_t *dec_auto_ss = am62_h264_dec_create(&cfg);
+    assert(dec_auto_ss != NULL);
+    assert(am62_h264_dec_effective_thread_mode(dec_auto_ss) == AM62_THREAD_SLICE);
+    assert(am62_h264_dec_effective_threads(dec_auto_ss) == 4u);
+    assert(am62_h264_dec_single_slice_fallbacks(dec_auto_ss) == 0u);
+
+    /* AUs 1 and 2: still in FF_THREAD_SLICE */
+    assert(am62_h264_dec_feed(dec_auto_ss, single_slice_au, sizeof(single_slice_au), 33333ull) >= 0);
+    assert(am62_h264_dec_effective_thread_mode(dec_auto_ss) == AM62_THREAD_SLICE);
+    assert(am62_h264_dec_feed(dec_auto_ss, single_slice_au, sizeof(single_slice_au), 66666ull) >= 0);
+    assert(am62_h264_dec_effective_thread_mode(dec_auto_ss) == AM62_THREAD_SLICE);
+
+    /* AU 3: triggers clean fallback to FF_THREAD_FRAME capped to min(4, 3) = 3 threads */
+    assert(am62_h264_dec_feed(dec_auto_ss, single_slice_au, sizeof(single_slice_au), 99999ull) >= 0);
+    am62_h264_dec_stats_t ss_st;
+    am62_h264_dec_get_stats(dec_auto_ss, &ss_st);
+    assert(ss_st.effective_thread_mode == AM62_THREAD_FRAME);
+    assert(ss_st.effective_threads == 3u);
+    assert(ss_st.single_slice_fallbacks == 1u);
+    assert(am62_h264_dec_effective_thread_mode(dec_auto_ss) == AM62_THREAD_FRAME);
+    assert(am62_h264_dec_effective_threads(dec_auto_ss) == 3u);
+    assert(am62_h264_dec_single_slice_fallbacks(dec_auto_ss) == 1u);
+    am62_h264_dec_destroy(dec_auto_ss);
+
+    /* Case 2: AM62_THREAD_AUTO with 4-slice AUs stays in AM62_THREAD_SLICE (4 threads) */
+    am62_h264_dec_t *dec_auto_ms = am62_h264_dec_create(&cfg);
+    assert(dec_auto_ms != NULL);
+    for (uint32_t f = 0; f < 6u; f++) {
+        assert(am62_h264_dec_feed(dec_auto_ms, four_slice_au, sizeof(four_slice_au),
+                                  (uint64_t)(f + 1u) * 33333ull) >= 0);
+    }
+    am62_h264_dec_stats_t ms_st;
+    am62_h264_dec_get_stats(dec_auto_ms, &ms_st);
+    assert(ms_st.effective_thread_mode == AM62_THREAD_SLICE);
+    assert(ms_st.effective_threads == 4u);
+    assert(ms_st.single_slice_fallbacks == 0u);
+    assert(ms_st.last_au_slices == 4u);
+    am62_h264_dec_destroy(dec_auto_ms);
+
+    /* Case 3: Forced AM62_THREAD_SLICE stays in slice mode even on single-slice AUs */
+    cfg.thread_mode = AM62_THREAD_SLICE;
+    am62_h264_dec_t *dec_slice = am62_h264_dec_create(&cfg);
+    assert(dec_slice != NULL);
+    for (uint32_t f = 0; f < 4u; f++) {
+        assert(am62_h264_dec_feed(dec_slice, single_slice_au, sizeof(single_slice_au),
+                                  (uint64_t)(f + 1u) * 33333ull) >= 0);
+    }
+    assert(am62_h264_dec_effective_thread_mode(dec_slice) == AM62_THREAD_SLICE);
+    assert(am62_h264_dec_single_slice_fallbacks(dec_slice) == 0u);
+    am62_h264_dec_destroy(dec_slice);
+
+    /* Case 4: Forced AM62_THREAD_FRAME starts in frame mode with threads capped to 3 */
+    cfg.thread_mode = AM62_THREAD_FRAME;
+    am62_h264_dec_t *dec_frame = am62_h264_dec_create(&cfg);
+    assert(dec_frame != NULL);
+    assert(am62_h264_dec_effective_thread_mode(dec_frame) == AM62_THREAD_FRAME);
+    assert(am62_h264_dec_effective_threads(dec_frame) == 3u);
+    am62_h264_dec_destroy(dec_frame);
+
+    assert(am62_dmabuf_pool_free_count(&pool) == 4u);
+    printf("[PASS] H.264 Threading Auto-Fallback (single-slice->frame/3T after 3 AUs, "
+           "4-slice->slice/4T retained)\n");
+    am62_dmabuf_pool_destroy(&pool);
+}
+
 /* ---------------- Zero-IP Raw COBS + CRC16-CCITT Test & Benchmark ---------------- */
 
 typedef struct {
@@ -817,6 +937,7 @@ int main(void) {
     test_congestion_and_nal_shedding();
     test_dmabuf_pool_and_direct_y_bench();
     test_h264_decoder_and_telemetry();
+    test_h264_decoder_threading_auto_fallback();
     test_raw_cobs_crc16_and_bench();
     printf("=== ALL TESTS PASSED ===\n");
     return 0;

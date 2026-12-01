@@ -19,6 +19,16 @@ S = "${WORKDIR}/am62-stream-bridge"
 
 inherit meson pkgconfig systemd
 
+# Configurable defaults for am64-ppd-shaper & am62-rx-bridge
+AM64_SHAPER_BIND_ADDR ?= "127.0.0.1"
+AM64_SHAPER_LISTEN_PORT ?= "5000"
+AM64_SHAPER_DST_IP ?= "169.254.254.2"
+AM64_SHAPER_DST_PORT ?= "5004"
+AM64_SHAPER_MAX_KBPS ?= "3500"
+
+AM62_RX_DECODE_THREADS ?= "4"
+AM62_RX_THREAD_MODE ?= "auto"
+
 # Split AM64 sender into its own package so AM62 images only install & enable
 # am62-rx-bridge, while AM64 images install & enable am64-ppd-shaper.
 PACKAGES =+ "am64-ppd-shaper"
@@ -36,7 +46,19 @@ do_install:append() {
 
     install -d ${D}${sysconfdir}/default
     install -m 0644 ${WORKDIR}/am62-rx-bridge.default ${D}${sysconfdir}/default/am62-rx-bridge
+    sed -i \
+        -e "s|^AM62_RX_DECODE_THREADS=.*|AM62_RX_DECODE_THREADS=\"${AM62_RX_DECODE_THREADS}\"|" \
+        -e "s|^AM62_RX_THREAD_MODE=.*|AM62_RX_THREAD_MODE=\"${AM62_RX_THREAD_MODE}\"|" \
+        ${D}${sysconfdir}/default/am62-rx-bridge
+
     install -m 0644 ${WORKDIR}/am64-ppd-shaper.default ${D}${sysconfdir}/default/am64-ppd-shaper
+    sed -i \
+        -e "s|^AM64_SHAPER_BIND_ADDR=.*|AM64_SHAPER_BIND_ADDR=\"${AM64_SHAPER_BIND_ADDR}\"|" \
+        -e "s|^AM64_SHAPER_LISTEN_PORT=.*|AM64_SHAPER_LISTEN_PORT=\"${AM64_SHAPER_LISTEN_PORT}\"|" \
+        -e "s|^AM64_SHAPER_DST_IP=.*|AM64_SHAPER_DST_IP=\"${AM64_SHAPER_DST_IP}\"|" \
+        -e "s|^AM64_SHAPER_DST_PORT=.*|AM64_SHAPER_DST_PORT=\"${AM64_SHAPER_DST_PORT}\"|" \
+        -e "s|^AM64_SHAPER_MAX_KBPS=.*|AM64_SHAPER_MAX_KBPS=\"${AM64_SHAPER_MAX_KBPS}\"|" \
+        ${D}${sysconfdir}/default/am64-ppd-shaper
 }
 
 FILES:${PN} = " \

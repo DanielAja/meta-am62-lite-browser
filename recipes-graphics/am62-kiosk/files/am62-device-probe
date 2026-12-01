@@ -1,0 +1,105 @@
+#!/bin/sh
+# am62-device-probe - Optional D-Bus device/sensor URL probe for Cog/WPE WebKit
+#
+# Reads AM62_PROBE_URLS, AM62_PROBE_INTERVAL, AM62_PROBE_TIMEOUT, and AM62_KIOSK_URL
+# from /etc/default/am62-kiosk.
+#
+# Modes:
+#   am62-device-probe --once   Probe candidate URLs once and print the first reachable
+#                              URL (or AM62_KIOSK_URL fallback) to stdout, then exit 0.
+#   am62-device-probe          Continuously monitor candidate URLs and switch Cog over
+#                              D-Bus (cogctl / dbus-send) ONLY when the active reachable
+#                              URL changes (zero reload flicker). Exits 0 immediately if
+#                              AM62_PROBE_URLS is empty.
+
+set -eu
+
+if [ -r /etc/default/am62-kiosk ]; then
+    # shellcheck disable=SC1091
+    . /etc/default/am62-kiosk
+fi
+
+PROBE_URLS="${AM62_PROBE_URLS:-}"
+PROBE_INTERVAL="${AM62_PROBE_INTERVAL:-5}"
+PROBE_TIMEOUT="${AM62_PROBE_TIMEOUT:-2}"
+FALLBACK_URL="${AM62_KIOSK_URL:-http://169.254.254.1/}"
+
+probe_url() {
+    url="$1"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --connect-timeout "${PROBE_TIMEOUT}" --max-time "${PROBE_TIMEOUT}" \
+            -o /dev/null "${url}" >/dev/null 2>&1
+        return $?
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T "${PROBE_TIMEOUT}" -t 1 -O /dev/null "${url}" >/dev/null 2>&1
+        return $?
+    else
+        return 1
+    fi
+}
+
+select_url() {
+    for candidate in ${PROBE_URLS}; do
+        if probe_url "${candidate}"; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    printf '%s\n' "${FALLBACK_URL}"
+    return 0
+}
+
+open_in_cog() {
+    target_url="$1"
+    if command -v cogctl >/dev/null 2>&1; then
+        if cogctl open "${target_url}" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+
+    if command -v dbus-send >/dev/null 2>&1; then
+        # Try Cog 0.14+ org.wpewebkit.Cog.Open first, then fall back to LoadURI
+        if dbus-send --session --type=method_call --print-reply \
+            --dest=org.wpewebkit.Cog \
+            /org/wpewebkit/Cog \
+            org.wpewebkit.Cog.Open \
+            "string:${target_url}" >/dev/null 2>&1; then
+            return 0
+        fi
+        if dbus-send --session --type=method_call --print-reply \
+            --dest=org.wpewebkit.Cog \
+            /org/wpewebkit/Cog \
+            org.wpewebkit.Cog.LoadURI \
+            "string:${target_url}" >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+if [ "${1:-}" = "--once" ]; then
+    if [ -z "${PROBE_URLS}" ]; then
+        printf '%s\n' "${FALLBACK_URL}"
+        exit 0
+    fi
+    select_url
+    exit 0
+fi
+
+# Daemon mode: exit cleanly if no probe URLs are configured
+if [ -z "${PROBE_URLS}" ]; then
+    exit 0
+fi
+
+active_url=""
+
+while true; do
+    next_url="$(select_url)"
+    if [ "${next_url}" != "${active_url}" ]; then
+        if open_in_cog "${next_url}"; then
+            active_url="${next_url}"
+        fi
+    fi
+    sleep "${PROBE_INTERVAL}"
+done

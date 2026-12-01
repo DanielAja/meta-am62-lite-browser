@@ -38,6 +38,10 @@ repos:
       meta-ti-bsp:
       meta-ti-extras:
 
+  # Igalia/meta-webkit `kirkstone` branch tracks WPE WebKit 2.38.x and Cog 0.14-0.16.x.
+  # Pin `refspec:` to a verified Kirkstone SHA in production builds for reproducibility.
+  # Note: Cog 0.14-0.16 uses PACKAGECONFIG `wl`; if pinning an older Cog 0.12 SHA,
+  # override `AM62_COG_WAYLAND_PKGCONFIG = "fdo"` in local_conf_header below.
   meta-webkit:
     url: https://github.com/Igalia/meta-webkit.git
     branch: kirkstone
@@ -47,3 +51,11 @@ local_conf_header:
     CONF_VERSION = "2"
     IMAGE_FSTYPES:append = " wic.xz wic.bmap"
     USER_CLASSES ?= "buildstats"
+
+    # Igalia/meta-webkit Kirkstone (WPE 2.38 / Cog 0.14-0.16) compatibility knobs:
+    # - AM62_COG_WAYLAND_PKGCONFIG defaults to "wl" (Cog 0.14-0.16+); set to "fdo" only
+    #   if pinned to an older Cog 0.12 SHA where libcogplatform-wl.so is absent.
+    AM62_COG_WAYLAND_PKGCONFIG ?= "wl"
+    # - AM62_WPE_EXTERNAL_HOLEPUNCH defaults to "0" for maximum WPE 2.36/2.38 compatibility;
+    #   set to "1" on WPE 2.38+/2.44+ when using external DMA-BUF hole-punching.
+    AM62_WPE_EXTERNAL_HOLEPUNCH ?= "0"

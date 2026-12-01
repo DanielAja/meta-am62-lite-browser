@@ -5,8 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment="AM62_RX_DECODE_THREADS=4"
+Environment="AM62_RX_THREAD_MODE=auto"
+Environment="AM62_RX_BRIDGE_ARGS=-l 5004 -o 5006 -w 16 -g 47292"
 EnvironmentFile=-/etc/default/am62-rx-bridge
-ExecStart=/usr/bin/am62-rx-bridge $AM62_RX_BRIDGE_ARGS
+ExecStart=/usr/bin/am62-rx-bridge -t ${AM62_RX_DECODE_THREADS} -M ${AM62_RX_THREAD_MODE} $AM62_RX_BRIDGE_ARGS
 Restart=always
 RestartSec=1
 

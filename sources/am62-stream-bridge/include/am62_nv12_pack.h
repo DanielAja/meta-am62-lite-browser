@@ -32,6 +32,17 @@ void am62_pack_uv_to_nv12(const uint8_t *restrict src_u, int src_u_stride,
                           uint8_t *restrict dst_uv, int dst_uv_stride,
                           int width, int height);
 
+/* Fast ARM64 NEON 180-degree pre-rotation during YUV420p -> NV12 packing.
+ * Unlocks zero-compositing tidss hardware scanout under Sway `transform 180`
+ * (since TI AM62x tidss DSS7-UL has no hardware rotation engine) when paired
+ * with wl_surface_set_buffer_transform(WL_OUTPUT_TRANSFORM_180). */
+void am62_yuv420p_to_nv12_rot180(const uint8_t *restrict src_y, int src_y_stride,
+                                 const uint8_t *restrict src_u, int src_u_stride,
+                                 const uint8_t *restrict src_v, int src_v_stride,
+                                 uint8_t *restrict dst_y, int dst_y_stride,
+                                 uint8_t *restrict dst_uv, int dst_uv_stride,
+                                 int width, int height);
+
 #ifdef __cplusplus
 }
 #endif

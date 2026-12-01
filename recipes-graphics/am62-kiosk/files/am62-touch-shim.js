@@ -1,15 +1,27 @@
 /**
- * am62-touch-shim.js - Drop-in automatic On-Screen Keyboard trigger for WPE WebKit / Cog
+ * am62-touch-shim.js - Drop-in CSP-safe On-Screen Keyboard trigger for WPE WebKit / Cog
  *
- * Bridges web text focus events to the native Wayland `am62-osk` daemon listening on
- * http://127.0.0.1:47291/osk:
- *   - Capture-phase `focusin` / `focusout` listeners so even shadow-DOM / stopped-propagation
- *     inputs are detected reliably.
- *   - 130 ms debounce on hide/show transitions to eliminate keyboard flicker when tapping
- *     directly from one text field to another.
- *   - Layout selection from `inputMode` / `type`: url, email, numeric, password, text.
- *   - Automatically centers the focused control via `scrollIntoView({ block: 'center' })`
- *     after Sway resizes the Cog tiled viewport for `am62-osk`'s exclusive zone.
+ * Transport priority:
+ *   1. Native Wayland `zwp_text_input_v3` -> `zwp_input_method_v2` (PRIMARY):
+ *      Whenever Cog/WPE WebKit binds `text-input-v3` with Sway + `am62-osk`, input focus
+ *      and keyboard visibility are handled natively at the Wayland compositor level,
+ *      bypassing browser Content-Security-Policy (CSP) completely.
+ *   2. JS HTTP fallback (`http://127.0.0.1:47291/osk`):
+ *      Bridges web text focus events for pages or WPE builds without `text-input-v3`:
+ *        - Capture-phase `focusin` / `focusout` listeners (handles shadow-DOM and
+ *          stopped-propagation inputs).
+ *        - 130 ms debounce on hide/show transitions to eliminate keyboard flicker when
+ *          tapping directly from one text field to another.
+ *        - Layout selection from `inputMode` / `type`: url, email, numeric, password, pin, text.
+ *        - Automatically centers the focused control via `scrollIntoView({ block: 'center' })`
+ *          after Sway resizes the Cog tiled viewport for `am62-osk`'s exclusive zone.
+ *        - CSP-safe degradation on remote sensor pages (e.g. 169.254.254.x):
+ *          Listens for `securitypolicyviolation` targeting `127.0.0.1:47291`. If `connect-src`
+ *          blocks `fetch(..., { mode: 'no-cors' })`, automatically falls back to an `Image`
+ *          beacon (works when `img-src` permits it). If a hard CSP block is confirmed on both
+ *          paths, stops spamming blocked requests and dispatches a single informative
+ *          `am62:osk-csp-blocked` CustomEvent so the page or a Sway keybind/touch-edge gesture
+ *          can toggle `am62-osk`.
  *
  * Usage:
  *   <script src="/am62-kiosk/am62-touch-shim.js" defer></script>
@@ -26,6 +38,13 @@
   const OSK_ENDPOINT = global.AM62_OSK_ENDPOINT || 'http://127.0.0.1:47291/osk';
   const DEBOUNCE_MS = 130;
   const SCROLL_SETTLE_MS = 180;
+
+  let endpointOrigin = 'http://127.0.0.1:47291';
+  try {
+    endpointOrigin = new global.URL(OSK_ENDPOINT).origin;
+  } catch (_err) {
+    /* Fallback to default 127.0.0.1:47291 origin */
+  }
 
   const NON_TEXT_INPUT_TYPES = new Set([
     'button',
@@ -45,6 +64,13 @@
   let oskVisible = false;
   let lastLayout = null;
   let activeElement = null;
+
+  /* CSP-aware transport state: 'fetch' -> 'image' -> 'blocked' */
+  let transportMode = 'fetch';
+  let cspBlocked = false;
+  let cspEventEmitted = false;
+  let lastAttemptedUrl = null;
+  let beaconSeq = 0;
 
   function isTextEditable(el) {
     if (!el || el.nodeType !== 1) {
@@ -104,7 +130,106 @@
     return 'text';
   }
 
+  function sendViaImageBeacon(url) {
+    if (typeof global.Image !== 'function') {
+      return;
+    }
+    try {
+      beaconSeq += 1;
+      const img = new global.Image();
+      img.referrerPolicy = 'no-referrer';
+      const sep = url.indexOf('?') >= 0 ? '&' : '?';
+      img.src = `${url}${sep}_t=${beaconSeq}`;
+    } catch (_err) {
+      /* Ignore synchronous Image errors */
+    }
+  }
+
+  function sendViaFetch(url) {
+    if (typeof global.fetch !== 'function') {
+      transportMode = 'image';
+      sendViaImageBeacon(url);
+      return;
+    }
+    try {
+      global.fetch(url, {
+        method: 'GET',
+        mode: 'no-cors',
+        cache: 'no-store',
+        keepalive: true,
+      }).catch(function ignoreNetworkError() {
+        /* OSK daemon may be absent during desktop dev or DRM-only mode */
+      });
+    } catch (_err) {
+      /* Ignore synchronous fetch errors */
+    }
+  }
+
+  function emitCspBlockedEvent(event) {
+    if (cspEventEmitted) {
+      return;
+    }
+    cspEventEmitted = true;
+    const detail = {
+      endpoint: OSK_ENDPOINT,
+      blockedURI: event.blockedURI || '',
+      violatedDirective: event.violatedDirective || '',
+      effectiveDirective: event.effectiveDirective || '',
+      hint: 'Use native Wayland text-input-v3 or Sway manual toggle (curl http://127.0.0.1:47291/osk?show=toggle).',
+    };
+    try {
+      const customEv = new global.CustomEvent('am62:osk-csp-blocked', {
+        bubbles: true,
+        composed: true,
+        detail,
+      });
+      global.document.dispatchEvent(customEv);
+    } catch (_err) {
+      /* Ignore CustomEvent dispatch errors on restricted runtimes */
+    }
+  }
+
+  function isOskCspViolation(event) {
+    const blocked = String(event.blockedURI || '');
+    if (!blocked) {
+      return false;
+    }
+    return (
+      blocked.indexOf('127.0.0.1:47291') !== -1 ||
+      blocked.indexOf(endpointOrigin) === 0 ||
+      blocked.indexOf(OSK_ENDPOINT) === 0
+    );
+  }
+
+  function onSecurityPolicyViolation(event) {
+    if (cspBlocked || !isOskCspViolation(event)) {
+      return;
+    }
+
+    const directive = String(
+      event.effectiveDirective || event.violatedDirective || ''
+    ).toLowerCase();
+
+    if (transportMode === 'fetch' && directive.indexOf('img-src') === -1) {
+      /* connect-src (or default-src during fetch) blocked fetch(); try Image beacon */
+      transportMode = 'image';
+      if (lastAttemptedUrl) {
+        sendViaImageBeacon(lastAttemptedUrl);
+      }
+      return;
+    }
+
+    /* Image beacon also blocked (or img-src directly blocked): hard CSP block */
+    transportMode = 'blocked';
+    cspBlocked = true;
+    emitCspBlockedEvent(event);
+  }
+
   function sendOskState(action, layout, meta) {
+    if (cspBlocked) {
+      return;
+    }
+
     /* Matches am62-osk's am62_osk_parse_http_request() wire contract:
      *   GET /osk?show=<1|0|toggle>&mode=<layout>&privacy=<1|0>
      * Uses a CORS-simple GET (mode: 'no-cors', cache: 'no-store') so cross-origin
@@ -120,17 +245,12 @@
         ? `${OSK_ENDPOINT}${sep}show=0`
         : `${OSK_ENDPOINT}${sep}show=${showParam}&mode=${modeParam}&privacy=${isPrivacy ? '1' : '0'}`;
 
-    try {
-      global.fetch(url, {
-        method: 'GET',
-        mode: 'no-cors',
-        cache: 'no-store',
-        keepalive: true,
-      }).catch(function ignoreNetworkError() {
-        /* OSK daemon may be absent during desktop dev or DRM-only mode */
-      });
-    } catch (_err) {
-      /* Ignore synchronous fetch errors */
+    lastAttemptedUrl = url;
+
+    if (transportMode === 'image') {
+      sendViaImageBeacon(url);
+    } else {
+      sendViaFetch(url);
     }
   }
 
@@ -215,12 +335,19 @@
     }
   }
 
+  global.document.addEventListener('securitypolicyviolation', onSecurityPolicyViolation, true);
   global.document.addEventListener('focusin', onFocusIn, true);
   global.document.addEventListener('focusout', onFocusOut, true);
   global.document.addEventListener('visibilitychange', onVisibilityChange, false);
 
   global.AM62TouchShim = {
     endpoint: OSK_ENDPOINT,
+    get transport() {
+      return transportMode;
+    },
+    isCspBlocked() {
+      return cspBlocked;
+    },
     show(layout) {
       oskVisible = true;
       lastLayout = layout || 'text';
@@ -234,6 +361,7 @@
       sendOskState('hide', 'text', {});
     },
     destroy() {
+      global.document.removeEventListener('securitypolicyviolation', onSecurityPolicyViolation, true);
       global.document.removeEventListener('focusin', onFocusIn, true);
       global.document.removeEventListener('focusout', onFocusOut, true);
       global.document.removeEventListener('visibilitychange', onVisibilityChange, false);

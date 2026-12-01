@@ -1,0 +1,100 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          am64-ppd-shaper
+# Required-Start:    $network $local_fs
+# Required-Stop:     $network $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: TI AM64x Ethernet-to-PPD video stream shaper
+### END INIT INFO
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+NAME="am64-ppd-shaper"
+DAEMON="/usr/bin/am64-ppd-shaper"
+PIDFILE="/var/run/am64-ppd-shaper.pid"
+DEFAULTS="/etc/default/am64-ppd-shaper"
+
+AM64_SHAPER_BIND_ADDR="127.0.0.1"
+AM64_SHAPER_LISTEN_PORT="5000"
+AM64_SHAPER_DST_IP="169.254.254.2"
+AM64_SHAPER_DST_PORT="5004"
+AM64_SHAPER_MAX_KBPS="3500"
+AM64_PPD_SHAPER_ARGS="-w 16"
+
+[ -x "${DAEMON}" ] || exit 0
+[ -r "${DEFAULTS}" ] && . "${DEFAULTS}"
+
+DAEMON_ARGS="-L ${AM64_SHAPER_BIND_ADDR} -i ${AM64_SHAPER_LISTEN_PORT} -d ${AM64_SHAPER_DST_IP} -p ${AM64_SHAPER_DST_PORT} -b ${AM64_SHAPER_MAX_KBPS} ${AM64_PPD_SHAPER_ARGS}"
+
+is_running() {
+    if [ -f "${PIDFILE}" ]; then
+        pid=$(cat "${PIDFILE}" 2>/dev/null || true)
+        if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+do_start() {
+    if is_running; then
+        echo "${NAME} is already running."
+        return 0
+    fi
+    echo "Starting ${NAME}..."
+    mkdir -p /var/run
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        # shellcheck disable=SC2086
+        start-stop-daemon --start --background --make-pidfile --pidfile "${PIDFILE}" \
+            --exec "${DAEMON}" -- ${DAEMON_ARGS}
+    else
+        # shellcheck disable=SC2086
+        "${DAEMON}" ${DAEMON_ARGS} >/dev/null 2>&1 &
+        echo "$!" > "${PIDFILE}"
+    fi
+}
+
+do_stop() {
+    echo "Stopping ${NAME}..."
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+        start-stop-daemon --stop --quiet --retry=TERM/5/KILL/2 --pidfile "${PIDFILE}" \
+            --exec "${DAEMON}" || true
+    elif is_running; then
+        pid=$(cat "${PIDFILE}")
+        kill -TERM "${pid}" 2>/dev/null || true
+        sleep 1
+        kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null || true
+    fi
+    rm -f "${PIDFILE}"
+}
+
+do_status() {
+    if is_running; then
+        echo "${NAME} is running (pid $(cat "${PIDFILE}"))."
+        return 0
+    fi
+    echo "${NAME} is not running."
+    return 3
+}
+
+case "${1:-}" in
+    start)
+        do_start
+        ;;
+    stop)
+        do_stop
+        ;;
+    restart|force-reload)
+        do_stop
+        do_start
+        ;;
+    status)
+        do_status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 2
+        ;;
+esac
+
+exit 0

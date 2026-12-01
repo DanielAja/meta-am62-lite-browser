@@ -1,11 +1,12 @@
 [Unit]
-Description=TI AM64x PPD Egress FQ Pacing & TCP MSS Clamping (Thud / iptables+nft)
+Description=Optional TI AM64x PPD Egress Qdisc & TCP MSS Clamping (Thud)
 BindsTo=sys-subsystem-net-devices-ppp0.device
 After=sys-subsystem-net-devices-ppp0.device network.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+EnvironmentFile=-/etc/default/am64-ppd-tuning
 ExecStart=/usr/sbin/am64-ppd-net-apply
 
 [Install]
