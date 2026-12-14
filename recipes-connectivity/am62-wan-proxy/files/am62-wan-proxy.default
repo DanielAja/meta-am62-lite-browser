@@ -1,0 +1,10 @@
+# Defaults for am62-edge-proxy (TI AM62x) and am64-wan-proxy (TI AM64x)
+# AM62x local HTTP cache & WAN demuxer
+AM62_EDGE_PROXY_PORT=8080
+AM62_EDGE_CACHE_MB=24
+AM64_WAN_PROXY_ADDR="169.254.254.1:8081"
+
+# AM64x upstream FastCDC/Zstd priority muxer over 3 Mbaud PPP UART
+AM64_WAN_BIND_ADDR="169.254.254.1"
+AM64_WAN_PROXY_PORT=8081
+AM64_WAN_UPSTREAM_ADDR="127.0.0.1:80"

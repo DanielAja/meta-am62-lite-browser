@@ -68,7 +68,8 @@ jobs:
             libwayland-dev \
             wayland-protocols \
             libwayland-bin \
-            libfreetype-dev
+            libfreetype-dev \
+            libzstd-dev
 
       - name: Layer & script validation
         run: |
@@ -107,6 +108,14 @@ jobs:
           meson compile -C build-native-r5f
           meson test -C build-native-r5f --print-errorlogs
 
+      - name: Build and run am62-wan-proxy unit tests
+        if: hashFiles('sources/am62-wan-proxy/meson.build') != ''
+        run: |
+          meson setup build-native-proxy sources/am62-wan-proxy \
+            --buildtype=release
+          meson compile -C build-native-proxy
+          meson test -C build-native-proxy --print-errorlogs
+
   cross-build-aarch64:
     name: Cross-Compile Cortex-A53 aarch64 Release Artifacts
     needs: [yocto-recipe-audit, test-and-lint]
@@ -140,7 +149,8 @@ jobs:
             libwayland-bin \
             wayland-protocols \
             libwayland-dev:arm64 \
-            libfreetype-dev:arm64
+            libfreetype-dev:arm64 \
+            libzstd-dev:arm64
 
       - name: Write Meson Cortex-A53 cross file
         run: |
@@ -188,6 +198,18 @@ jobs:
           DESTDIR="${PWD}/staging" meson install -C build-aarch64-osk --strip
           file staging/usr/bin/am62-osk
 
+      - name: Cross-compile am62-edge-proxy & am64-wan-proxy (aarch64)
+        if: hashFiles('sources/am62-wan-proxy/meson.build') != ''
+        run: |
+          PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+            meson setup build-aarch64-proxy sources/am62-wan-proxy \
+            --cross-file aarch64-cortex-a53.cross \
+            --prefix=/usr \
+            --buildtype=release
+          meson compile -C build-aarch64-proxy
+          DESTDIR="${PWD}/staging" meson install -C build-aarch64-proxy --strip
+          file staging/usr/bin/am62-edge-proxy staging/usr/bin/am64-wan-proxy
+
       - name: Package pre-built aarch64 release tarball
         run: |
           VERSION="${GITHUB_REF_NAME:-dev}"
@@ -219,6 +241,7 @@ jobs:
           install -m 0644 recipes-graphics/am62-kiosk/files/am62-kiosk.default "${OUT_DIR}/etc/default/am62-kiosk"
           install -m 0644 recipes-multimedia/am62-stream-bridge/files/am62-rx-bridge.default "${OUT_DIR}/etc/default/am62-rx-bridge"
           install -m 0644 recipes-multimedia/am62-stream-bridge/files/am64-ppd-shaper.default "${OUT_DIR}/etc/default/am64-ppd-shaper"
+          install -m 0644 recipes-connectivity/am62-wan-proxy/files/am62-wan-proxy.default "${OUT_DIR}/etc/default/am62-wan-proxy"
           install -m 0644 recipes-support/am62-media-tuning/files/99-am62-512mb.conf "${OUT_DIR}/etc/sysctl.d/"
           install -m 0644 recipes-am64/am64-ppd-tuning/files/pppd-am62-bridge.options "${OUT_DIR}/etc/ppp/peers/am62-bridge"
           install -m 0644 recipes-am64/am64-ppd-tuning/files/nftables-am64-ppd.conf "${OUT_DIR}/etc/nftables/am64-ppd.conf"
@@ -226,6 +249,8 @@ jobs:
           install -m 0644 \
             recipes-multimedia/am62-stream-bridge/files/am62-rx-bridge.service \
             recipes-multimedia/am62-stream-bridge/files/am64-ppd-shaper.service \
+            recipes-connectivity/am62-wan-proxy/files/am62-edge-proxy.service \
+            recipes-connectivity/am62-wan-proxy/files/am64-wan-proxy.service \
             recipes-graphics/am62-osk/files/am62-osk.service \
             recipes-graphics/am62-kiosk/files/am62-sway-kiosk.service \
             recipes-graphics/am62-kiosk/files/am62-weston-kiosk.service \

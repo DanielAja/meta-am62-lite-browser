@@ -1,0 +1,25 @@
+[Unit]
+Description=TI AM64x WAN Optimization Proxy (FastCDC/Zstd Priority Mux)
+After=network-online.target am64-ppd-tc.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="AM64_WAN_BIND_ADDR=169.254.254.1"
+Environment="AM64_WAN_PROXY_PORT=8081"
+Environment="AM64_WAN_UPSTREAM_ADDR=127.0.0.1:80"
+EnvironmentFile=-/etc/default/am62-wan-proxy
+ExecStart=/usr/bin/am64-wan-proxy -L ${AM64_WAN_BIND_ADDR} -p ${AM64_WAN_PROXY_PORT} -t ${AM64_WAN_UPSTREAM_ADDR}
+Restart=always
+RestartSec=1
+
+MemoryAccounting=true
+MemoryHigh=48M
+MemoryMax=64M
+
+Nice=-5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

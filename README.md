@@ -117,7 +117,7 @@ sudo bmaptool copy build/tmp/deploy/images/am62xx-evm/am62-lite-sway-image-am62x
 
 ### Option 3: Pre-Compiled `aarch64` Binaries (CI)
 
-Tagging a release (`v*`) runs `.github/workflows/build-release.yml`, which executes the `yocto-recipe-audit` job (static BitBake recipe/`SRC_URI` checks across root + `meta-am64-thud`, `PyYAML` parsing of all Scarthgap/Kirkstone `kas/*.yml` & workflow files, and `node --check` on both JS shims), runs all unit tests, and publishes stripped Cortex-A53-tuned (`-mcpu=cortex-a53+crc -O3 -flto`) `aarch64` tarballs containing `am62-rx-bridge`, `am64-ppd-shaper`, and `am62-osk`.
+Tagging a release (`v*`) runs `.github/workflows/build-release.yml`, which executes the `yocto-recipe-audit` job (static BitBake recipe/`SRC_URI` checks across root + `meta-am64-thud`, `PyYAML` parsing of all Scarthgap/Kirkstone `kas/*.yml` & workflow files, and `node --check` on both JS shims), runs all unit tests, and publishes stripped Cortex-A53-tuned (`-mcpu=cortex-a53+crc -O3 -flto`) `aarch64` tarballs containing `am62-rx-bridge`, `am64-ppd-shaper`, `am62-osk`, `am62-edge-proxy`, and `am64-wan-proxy`.
 
 ---
 
@@ -179,6 +179,30 @@ Built in pure C11 (`sources/am62-osk/`) with zero GTK/Qt/Cairo/Pango dependencie
 
 ---
 
+## Angular + 720p Video Split Architecture over 3 Mbaud PPP UART
+
+Running a modern Angular HMI alongside a live 720p H.264 stream over a **3 Mbaud PPP UART (~2.4 Mbps effective payload)** stalls standard HTTP/TCP stacks: multi-megabyte JS bundles starve video frames on cold load, and repeated API/DOM polling wastes link budget. `sources/am62-wan-proxy/` splits HTTP/HMI traffic from real-time video with two cooperative C11 daemons:
+
+```text
+[WPE WebKit / Angular HMI] ──HTTP:8080──► [am62-edge-proxy (AM62x, Core 0, 24 MB cache)]
+                                            │  • Serves hashed Angular JS/CSS/fonts locally (0 UART bytes)
+                                            │  • Demuxes FastCDC/Zstd frames + 64×64 NEON tile deltas
+                                            ▼  3 Mbaud PPP UART (169.254.254.1:8081)
+                                          [am64-wan-proxy (AM64x, Thud/Kirkstone/Scarthgap)]
+                                            │  • FastCDC content-defined dedup + Zstd streaming compression
+                                            │  • Priority mux: interactive REST/WS preempts bulk asset sync
+                                            │  • NEON 64×64 tile-delta path for low-motion HMI surfaces
+                                            │  • Full-motion 720p H.264 stays on am64-ppd-shaper pass-through
+                                            ▼
+                                          [Upstream Device Web Server (127.0.0.1:80)]
+```
+
+- **`am62-edge-proxy` (AM62x, `am62-wan-proxy` package):** Pinned to `CPUAffinity=0` with `MemoryHigh=32M` / `MemoryMax=48M` (`24 MB` default in-RAM asset cache via `/etc/default/am62-wan-proxy`). Static Angular bundles (`main.*.js`, CSS, SVGs, fonts) hit local cache after first boot, eliminating multi-second UART stalls.
+- **`am64-wan-proxy` (AM64x, root `am64-wan-proxy` split package + `meta-am64-thud` SysVinit/systemd recipe):** Applies FastCDC chunk deduplication and Zstd compression across HTTP/JSON/WebSocket payloads while prioritizing interactive HMI control calls ahead of background transfers.
+- **Low-Motion HMI vs. Full-Motion 720p Video Split:** Mostly-static HMI overlays and remote canvases use the NEON-accelerated **64×64 tile-delta** encoder (sending only dirty tiles), while continuous 720p30/720p60 camera feeds bypass the HTTP proxy entirely and travel over the zero-copy `am64-ppd-shaper` → `am62-rx-bridge` H.264 SW-RLNC path.
+
+---
+
 ## Recommended H.264 Stream Profile (External Device / AM64x)
 
 For smooth zero-latency software decode on AM62x Cortex-A53:
@@ -197,7 +221,8 @@ For smooth zero-latency software decode on AM62x Cortex-A53:
 - `sources/am62-stream-bridge/` — Pure C11 + ARM64 NEON SW-RLNC, Lyapunov/CoDel/GCC pacer, lock-free SPSC ring, CMA DMA-BUF 4.0 B/px direct-Y pool, slice-threaded `libavcodec` H.264 decoder, 14B zero-IP raw COBS+CRC16 transport, `am64-ppd-shaper`, `am62-rx-bridge`, and unit/benchmark suite
 - `sources/am64-r5f-pacer/` — Bare-metal / MCU+ SDK TI AM64x Cortex-R5F sub-microsecond GTC/IEP hardware pacer (zero-FP, 38.1 KiB BTCM) + lock-free A53→R5F IPC + K3 DT overlay
 - `sources/am62-osk/` — Pure C11 + ARM64 NEON from-scratch Wayland On-Screen Keyboard (0.039 ms keypress, 100% hidden SHM reclaim) + visual preview & benchmark CLI
-- `recipes-core/`, `recipes-browser/`, `recipes-graphics/`, `recipes-multimedia/`, `recipes-support/`, `recipes-am64/`, `recipes-kernel/` — Complete Yocto Scarthgap recipes, systemd cgroup v2 memory guards, LZ4 zram, Sway kiosk config, JS shims, and AM64 PPD bridge tuning
+- `sources/am62-wan-proxy/` — Pure C11 + ARM64 NEON split WAN optimizer (`am62-edge-proxy` local Angular asset cache + `am64-wan-proxy` FastCDC/Zstd priority mux & 64×64 tile-delta)
+- `recipes-core/`, `recipes-browser/`, `recipes-connectivity/`, `recipes-graphics/`, `recipes-multimedia/`, `recipes-support/`, `recipes-am64/`, `recipes-kernel/` — Complete Yocto Scarthgap/Kirkstone recipes, systemd cgroup v2 memory guards, LZ4 zram, Sway kiosk config, JS shims, WAN proxy units, and AM64 PPD bridge tuning
 - `scripts/check-layer.sh` — Local Yocto Scarthgap & shell syntax validator
 
 ## License

@@ -1,0 +1,27 @@
+[Unit]
+Description=TI AM62x Local Edge Asset Cache & WAN Proxy Demuxer
+After=network-online.target am62-zram.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="AM62_EDGE_PROXY_PORT=8080"
+Environment="AM62_EDGE_CACHE_MB=24"
+Environment="AM64_WAN_PROXY_ADDR=169.254.254.1:8081"
+EnvironmentFile=-/etc/default/am62-wan-proxy
+ExecStart=/usr/bin/am62-edge-proxy -p ${AM62_EDGE_PROXY_PORT} -m ${AM62_EDGE_CACHE_MB} -u ${AM64_WAN_PROXY_ADDR}
+Restart=always
+RestartSec=1
+
+# Pin edge proxy to Core 0 (UI/browser core) so Cores 1-3 stay dedicated to
+# real-time H.264 decode & SW-RLNC recovery, with strict 512 MB RAM guardrails.
+CPUAffinity=0
+MemoryAccounting=true
+MemoryHigh=32M
+MemoryMax=48M
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

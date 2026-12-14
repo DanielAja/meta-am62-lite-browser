@@ -34,6 +34,10 @@ RDEPENDS:${PN}-core = " \
     liberation-fonts \
 "
 
+RRECOMMENDS:${PN}-core = " \
+    am62-wan-proxy \
+"
+
 # Full standalone Sway tty1 kiosk stack (used by am62-lite-sway-image.bb)
 RDEPENDS:${PN} = " \
     ${PN}-core \

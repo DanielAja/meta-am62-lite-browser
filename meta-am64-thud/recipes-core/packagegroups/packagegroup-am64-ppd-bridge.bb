@@ -23,4 +23,5 @@ RDEPENDS_${PN} = " \
 
 RRECOMMENDS_${PN} = " \
     am64-r5f-pacer \
+    am64-wan-proxy \
 "
